@@ -1,0 +1,23 @@
+# MarioX OS API — systemd unit.
+# Install:  sudo cp deploy/mariox-api.service /etc/systemd/system/
+#           sudo systemctl daemon-reload
+#           sudo systemctl enable --now mariox-api
+
+[Unit]
+Description=MarioX OS API (Express + Prisma)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/mariox
+EnvironmentFile=/etc/mariox/api.env
+ExecStart=/usr/bin/npm run start --workspace @mariox/api
+Restart=always
+RestartSec=5
+# Node needs a bit of headroom for large base64 attachment payloads.
+Environment=NODE_OPTIONS=--max-old-space-size=512
+
+[Install]
+WantedBy=multi-user.target

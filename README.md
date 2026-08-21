@@ -1,0 +1,144 @@
+# MarioX OS
+
+Enterprise management platform: three role-specific web portals backed by one shared API, with role- and department-scoped authorization enforced on the server and a full audit trail.
+
+## Architecture
+
+```
+                 Shared Backend  (Express + Prisma + PostgreSQL, :4000)
+                      │
+        ┌─────────────┼─────────────┐
+        ▼             ▼             ▼
+   CEO Portal    Manager Portal  Employee Portal
+   (:5176)        (:5174)         (:5175)
+   /ceo/login     /manager/login  /employee/login
+```
+
+```
+/apps
+  /ceo-portal       React + Vite (routes under /ceo)
+  /manager-portal   React + Vite (routes under /manager)
+  /employee-portal  React + Vite (routes under /employee)
+/backend
+  /api              Express + Prisma + Zod + JWT (HTTP-only cookie)
+/shared
+  /types            API contracts shared by backend and portals
+  /utils            Formatting helpers
+  /ui               Design system, components and pages shared by all portals
+```
+
+The three portals differ only in navigation, dashboards and which shared pages they mount. Users, roles, departments, authentication, authorization, audit logs and the database are all shared.
+
+**Roles and reporting line.** `SUPER_ADMIN` (CEO portal) → `MANAGER` (manager portal) → `TEAM_LEAD` → `EMPLOYEE` (both employee portal). A team lead is an employee with reports: they use the employee portal and see everything an employee sees, plus a read-only **My Team** view of the people reporting to them.
+
+The chain is stored one level per role, and every link is validated against the department server-side:
+
+| Role        | Reports to via   | Picked from                       |
+| ----------- | ---------------- | --------------------------------- |
+| `EMPLOYEE`  | `teamLeadId`     | `TEAM_LEAD`s of the same department |
+| `TEAM_LEAD` | `managerId`      | `MANAGER`s of the same department   |
+
+Both links are set by a manager or the CEO on the Team page — never claimed by the client. A cross-department pick is rejected with 403, and changing someone's role clears the link that no longer applies.
+
+## Stack
+
+- **Backend:** Node.js, Express 4, Prisma 6 (PostgreSQL), Zod validation, JWT in an HTTP-only cookie, bcrypt password hashing, express-rate-limit on login, CORS locked to the portal origins.
+- **Frontend:** React 18, React Router 6, Vite 6. No UI framework — a hand-rolled "MarioX OS" design system (Inter, corporate blue `#2563EB`, white surfaces on `#F8F9FA`) shared via `shared/ui`.
+- **Tests:** Vitest + Supertest, 124 API-level authorization and pagination tests against an isolated `mariox_test` Postgres schema (connection details are derived from `backend/api/.env`).
+
+## Getting started
+
+Prerequisites: Node 20+, PostgreSQL running on `localhost:5432` (database `marioxos` is created automatically).
+
+```bash
+npm install            # install all workspaces
+npm run db:setup       # prisma db push + seed (the DB_SYNC=true equivalent)
+npm run dev            # start API + all three portals
+```
+
+| App             | URL                            |
+| --------------- | ------------------------------ |
+| Backend API     | http://localhost:4000/api      |
+| CEO portal      | http://localhost:5176/ceo      |
+| Manager portal  | http://localhost:5174/manager  |
+| Employee portal | http://localhost:5175/employee |
+
+The CEO portal uses 5176 (not Vite's default 5173) because 5173 is often taken by other Vite projects on this machine.
+
+Environment lives in `backend/api/.env` (see `.env.example`): `DB_*` credentials, `DATABASE_URL`, `JWT_SECRET`, `PORT`, `CORS_ORIGINS`, `SEED_PASSWORD`.
+
+## Development credentials
+
+All seeded accounts use the password `Password123!` (configurable via `SEED_PASSWORD`, development only).
+
+| Portal   | Email                      | Who                          |
+| -------- | -------------------------- | ---------------------------- |
+| CEO      | ceo@example.com            | Sarah Chen (Super Admin)     |
+| Manager  | sales.manager@example.com  | Rahul Sharma (Sales)         |
+| Manager  | tech.manager@example.com   | Priya Verma (Technology)     |
+| Manager  | hr.manager@example.com     | Sneha Iyer (HR)              |
+| Employee | sales.tl@example.com       | Vikram Joshi (Sales TL)      |
+| Employee | tech.tl@example.com        | Ananya Rao (Technology TL)   |
+| Employee | sales.employee@example.com | Amit Kumar (Sales)           |
+| Employee | tech.employee@example.com  | Arjun Mehta (Technology)     |
+
+Team leads sign in at the **employee** portal. Amit and Neha report to Vikram, who reports to Rahul; Arjun and Karan report to Ananya, who reports to Priya.
+
+Also seeded: Neha (Sales), Karan (Technology), Pooja & Riya (HR), the Finance/Marketing/Operations departments, and sample projects/tasks per department.
+
+## Security model
+
+- **Portal access is decided by the server.** Login requires the account's real role to match the portal (`/ceo` ⇢ SUPER_ADMIN, `/manager` ⇢ MANAGER, `/employee` ⇢ EMPLOYEE); mismatches get 403 and an audit entry. Every request re-loads the user from the DB, so role/department changes and deactivation apply immediately.
+- **Department scoping is derived, never trusted.** Managers and employees operate on their own department only; explicitly requesting another department (query param, body field, hand-edited request) returns 403. Self-scoped data uses `/api/my/*`, where the subject is always the session user.
+- **A team lead's write access is a separate, narrower door.** Leads never get
+  the manager task API (`/api/tasks` stays SUPER_ADMIN|MANAGER, which would hand
+  them edit and delete over the whole department). Creating, editing and
+  re-staging their own people's work goes through `/api/my/team/tasks`, where
+  the assignee must be the lead or one of their reports and the project must sit
+  in their department. Their reach is their team's tasks plus unassigned work on
+  the projects that team is on.
+- **Own data vs team data are separate endpoints.** `/api/workday/mine` is a
+  person's own day-by-day history (any role, including employees, with the time
+  they booked against each day); `/api/workday/report` is the team roll-up and
+  `/api/workday/member/:id` the entries behind one person's totals — both
+  manager-and-up, scoped to a department or a lead's direct reports.
+- **Vocabularies are data, not enums.** Lead sources/stages and task
+  statuses/priorities are built-in constants merged with team-added values
+  (`/api/leads/options`, `/api/task-options`). Supervisors — CEO, managers and
+  team leads — add, rename and remove the custom ones; a rename carries every
+  record across, and a value still in use cannot be removed. Built-ins have no
+  row behind them, so they can never be edited or deleted.
+- **Global search is scoped, not filtered.** `/api/search` runs the same scope
+  rules the dedicated pages use — CEO everything, manager their department, team
+  lead their team, employee only their own work (and no people directory at
+  all). A hit carries a type and an id; the portal turns that into a route, and
+  where a screen has no detail page the link opens the matching drawer.
+- **Lists paginate and filter in SQL.** Every list endpoint accepts `?page` &
+  `?pageSize` (default 10, hard-capped at 100) plus its own filters — `search`,
+  `role`, `status`, `stage`, `priority`, `assigneeId`, date windows. Filtering
+  happens in the database, so page 2 is page 2 *of the filtered set*. Omitting
+  the page params returns the complete list unchanged, which is what the kanban
+  boards, the follow-up calendar and the stat rows rely on.
+- **Payloads are scoped, not just filtered in the UI.** `/api/my/projects` strips the commercial side of a project (value, change-request prices) and narrows hour allocations to the viewer — plus their reports, for a team lead. A lead's project list also covers the projects their team is assigned to, so a lead who is not personally assigned still sees the work they are accountable for.
+- **Team scoping is derived too.** A team lead's reach is `teamScopeIds()` — themselves plus their active direct reports, re-read from the database on every request. A member can report to several leads (a shared resource, someone split across two squads); every one of those leads sees their whole workload. It widens reads only: a lead can *see* a team member's tasks, leads and attendance, but writing still requires owning the record, so `PATCH` on a member's lead answers 404 exactly as it would for any other employee.
+- **Authorization lives in middleware:** `authenticate` → `requireRole(...)` → `resolveDepartmentScope(...)` → handler. Frontend route guards are a convenience only.
+- **Passwords are changed by their owner, or reset down the chain.** Everyone changes their own from Profile, which proves the current password first. When someone is locked out, the login page's *Forgot password?* raises a request — no emailed reset token — that appears in the notification bell of the people already allowed to set that account's password: their team lead, their department manager, and admins. Admins are outside this flow in both directions — nothing sits above them to ask, and one admin does not own another's account, so a locked-out admin is recovered from the database directly. The same predicate (`resetScopeWhere`) decides both what the inbox shows and what a reset may touch, so an entry can never be acted on out of scope. The response to a help request is identical for a real and an unknown address, so the form cannot be used to enumerate staff emails.
+- **A password change ends the other sessions.** `User.sessionsValidFrom` moves on every change or reset, and `authenticate` refuses tokens issued before it — so resetting an account actually signs out whoever was in it. The tab that performed a self-change gets a fresh cookie and stays signed in.
+- **Audit logging is server-generated** (actor, IP, user agent, old/new values) for LOGIN, LOGIN_DENIED, LOGOUT, CREATE, UPDATE, DELETE, ROLE_CHANGE, DEPARTMENT_CHANGE, PASSWORD_CHANGE, PASSWORD_RESET. Values are sanitized — passwords/hashes never reach the log.
+- Errors are consistent: 401 unauthenticated, 403 forbidden, 404 not found, 422 validation.
+
+## Scripts
+
+| Command                  | What it does                                   |
+| ------------------------ | ---------------------------------------------- |
+| `npm run dev`            | API + all three portals concurrently           |
+| `npm run dev:api` / `dev:ceo` / `dev:manager` / `dev:employee` | Individual apps |
+| `npm run db:push`        | Sync Prisma schema to Postgres                 |
+| `npm run db:seed`        | Reset and seed development data                |
+| `npm run test`           | API authorization test suite                   |
+| `npm run typecheck`      | TypeScript across all workspaces               |
+| `npm run build`          | Production builds of the three portals         |
+
+## Phase 2 (planned, per the reference UI)
+
+Project management (clients, codes, milestones, deadlines, progress/hours), project details screen (tabs, milestone timeline, team workload, change requests, documents, activity), task board, time log, global topbar search, notifications, photo avatars, leave status, granular permissions (`employees.read`, `projects.update`, …), reports. The schema and permission model were built to extend into these without rework.

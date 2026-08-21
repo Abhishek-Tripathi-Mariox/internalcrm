@@ -1,0 +1,89 @@
+# ---------------------------------------------------------------------------
+# MarioX OS — npm-workspaces monorepo (backend/api + apps/* + shared/*).
+# Patterns without a leading slash match at every depth, so one entry covers
+# the root and all four workspaces.
+# ---------------------------------------------------------------------------
+
+# ---- Dependencies ----
+node_modules/
+.npm/
+.pnpm-store/
+.yarn/cache/
+.yarn/install-state.gz
+# package-lock.json IS committed: reproducible installs on the deploy box.
+
+# ---- Build output ----
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# ---- Generated Prisma client ----
+# Normally lives under node_modules, but a custom `output` puts it in-tree.
+**/prisma/generated/
+**/.prisma/
+
+# ---- Environment & secrets ----
+.env
+.env.*
+!.env.example
+# Portal build-time config (VITE_API_URL="" → same-origin /api). No secrets:
+# these are baked into the public JS bundle. Must be present at build time.
+!.env.production
+# The filled-in server env; only the example belongs in the repo.
+deploy/api.env
+# Keys and certificates, whatever they are named.
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# ---- Session material from manual API testing ----
+# curl cookie jars hold a live JWT. They must never reach the repo.
+cookies*.txt
+*.cookies
+*.cookiejar
+
+# ---- Databases & dumps ----
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+
+# ---- Test output ----
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+
+# ---- Logs ----
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- Editor & tooling ----
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+.claude/settings.local.json
+
+# ---- OS cruft ----
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+
+# ---- Merge / patch leftovers ----
+*.orig
+*.rej
+*.bak
+*.local

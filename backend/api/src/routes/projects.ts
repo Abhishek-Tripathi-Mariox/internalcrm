@@ -1,0 +1,1272 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { asyncHandler, forbidden, notFound, parseBody, validationError } from '../lib/errors';
+import { pageArgs, pageResponse, readPageParams, searchFilter } from '../lib/pagination';
+import { prisma } from '../lib/prisma';
+import { projectInclude, toProjectDto } from '../lib/projectDto';
+import { authenticate, requireRole, resolveDepartmentScope } from '../middleware/auth';
+import { syncProjectStatus } from '../lib/statusSync';
+import { recordAudit } from '../services/audit';
+
+// Project management for CEO (all departments) and managers (own department
+// only; a foreign departmentId anywhere in the request returns 403).
+// Employees use /api/my/projects instead.
+export const projectsRouter = Router();
+projectsRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
+
+/**
+ * The TEAM_LEAD running a project: optional, but when set must be a real lead
+ * in the project's own department. Assigning one is what narrows the milestone
+ * team pickers to that lead's people.
+ */
+async function resolveProjectLead(
+  teamLeadId: string | null | undefined,
+  departmentId: string,
+): Promise<string | null> {
+  if (!teamLeadId) return null;
+  const lead = await prisma.user.findUnique({ where: { id: teamLeadId } });
+  if (!lead || lead.role !== 'TEAM_LEAD' || lead.departmentId !== departmentId) {
+    throw validationError('The project lead must be a team lead of the project department.');
+  }
+  return lead.id;
+}
+
+projectsRouter.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const requestedDept =
+      typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
+    const departmentId = resolveDepartmentScope(req.user!, requestedDept);
+    const str = (key: string) =>
+      typeof req.query[key] === 'string' ? (req.query[key] as string) : undefined;
+    const status = str('status');
+    const deadline = str('deadline');
+
+    if (status && !['PLANNING', 'ACTIVE', 'ON_HOLD', 'AT_RISK', 'COMPLETED'].includes(status)) {
+      throw validationError('Unknown status filter.');
+    }
+
+    const and: Array<Record<string, unknown>> = [];
+    const search = searchFilter(str('search'), ['name', 'code', 'clientName', 'techStack']);
+    if (search) and.push(search);
+    if (deadline) {
+      const now = new Date();
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const DAY = 86400000;
+      if (deadline === 'overdue') {
+        and.push({ deadline: { lt: startOfToday }, status: { not: 'COMPLETED' } });
+      } else if (deadline === 'week') {
+        const day = (startOfToday.getDay() + 6) % 7;
+        and.push({
+          deadline: { gte: startOfToday, lt: new Date(startOfToday.getTime() + (7 - day) * DAY) },
+        });
+      } else if (deadline === 'month') {
+        and.push({
+          deadline: { gte: startOfToday, lt: new Date(now.getFullYear(), now.getMonth() + 1, 1) },
+        });
+      } else if (deadline === 'quarter') {
+        const q = Math.floor(now.getMonth() / 3);
+        and.push({
+          deadline: { gte: startOfToday, lt: new Date(now.getFullYear(), q * 3 + 3, 1) },
+        });
+      }
+    }
+
+    const where = {
+      ...(departmentId ? { departmentId } : {}),
+      ...(status ? { status } : {}),
+      ...(and.length > 0 ? { AND: and } : {}),
+    };
+
+    const params = readPageParams(req);
+    const [total, projects] = await Promise.all([
+      prisma.project.count({ where }),
+      prisma.project.findMany({
+        where,
+        include: projectInclude,
+        orderBy: { createdAt: 'desc' },
+        ...pageArgs(params),
+      }),
+    ]);
+    res.json(pageResponse(projects.map(toProjectDto), total, params));
+  }),
+);
+
+projectsRouter.get(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      include: projectInclude,
+    });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only view projects in your own department.');
+    }
+    res.json({ item: toProjectDto(project) });
+  }),
+);
+
+const createSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  clientName: z.string().trim().max(80).optional(),
+  techStack: z.string().trim().max(300).optional(),
+  description: z.string().trim().max(500).optional(),
+  departmentId: z.string().optional(),
+  managerId: z.string().optional(),
+  teamLeadId: z.string().optional(),
+  totalHours: z.number().int().min(1).max(100000),
+  value: z.number().int().min(0).optional(),
+  startDate: z.string().datetime().optional(),
+  deadline: z.string().datetime().optional(),
+  milestones: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(100),
+        hours: z.number().int().min(1).max(100000),
+        team: z
+          .array(z.object({ userId: z.string(), hours: z.number().int().min(1).max(100000) }))
+          .max(50),
+      }),
+    )
+    .max(30),
+});
+
+async function nextProjectCode(): Promise<string> {
+  const year = new Date().getFullYear();
+  const count = await prisma.project.count();
+  for (let i = 1; i <= 50; i++) {
+    const code = `PRJ-${year}-${String(count + i).padStart(3, '0')}`;
+    const clash = await prisma.project.findUnique({ where: { code } });
+    if (!clash) return code;
+  }
+  return `PRJ-${year}-${Date.now()}`;
+}
+
+projectsRouter.post(
+  '/',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(createSchema, req.body);
+
+    // Department comes from the actor for managers; the CEO must pick one.
+    let departmentId: string;
+    if (actor.role === 'SUPER_ADMIN') {
+      if (!body.departmentId) throw validationError('departmentId is required.');
+      departmentId = body.departmentId;
+    } else {
+      if (body.departmentId && body.departmentId !== actor.departmentId) {
+        throw forbidden('You can only create projects in your own department.');
+      }
+      departmentId = resolveDepartmentScope(actor)!;
+    }
+    const department = await prisma.department.findUnique({ where: { id: departmentId } });
+    if (!department) throw validationError('Department does not exist.');
+
+    // Milestone hours may not exceed the project estimate; team hours may not
+    // exceed their milestone (mirrors the New Project drawer validation).
+    const milestoneSum = body.milestones.reduce((s, m) => s + m.hours, 0);
+    if (milestoneSum > body.totalHours) {
+      throw validationError(
+        `Milestones allocate ${milestoneSum}h but the project estimate is ${body.totalHours}h.`,
+      );
+    }
+    for (const m of body.milestones) {
+      const teamSum = m.team.reduce((s, t) => s + t.hours, 0);
+      if (teamSum > m.hours) {
+        throw validationError(`Milestone "${m.name}" over-allocates its team (${teamSum}h/${m.hours}h).`);
+      }
+      const ids = m.team.map((t) => t.userId);
+      if (new Set(ids).size !== ids.length) {
+        throw validationError(`Milestone "${m.name}" assigns the same member twice.`);
+      }
+    }
+
+    // Every allocated member must belong to the project's department.
+    const memberIds = [...new Set(body.milestones.flatMap((m) => m.team.map((t) => t.userId)))];
+    if (memberIds.length > 0) {
+      const members = await prisma.user.findMany({
+        where: { id: { in: memberIds } },
+        select: { id: true, departmentId: true },
+      });
+      if (members.length !== memberIds.length) {
+        throw validationError('One or more team members do not exist.');
+      }
+      if (members.some((m) => m.departmentId !== departmentId)) {
+        throw forbidden('Team members must belong to the project department.');
+      }
+    }
+
+    let managerId: string | null = null;
+    if (actor.role === 'MANAGER') {
+      managerId = actor.id;
+    } else if (body.managerId) {
+      const manager = await prisma.user.findUnique({ where: { id: body.managerId } });
+      if (!manager || manager.role !== 'MANAGER' || manager.departmentId !== departmentId) {
+        throw validationError('Project manager must be a manager of the project department.');
+      }
+      managerId = manager.id;
+    }
+
+    const teamLeadId = await resolveProjectLead(body.teamLeadId, departmentId);
+
+    const code = await nextProjectCode();
+    const created = await prisma.project.create({
+      data: {
+        name: body.name,
+        description: body.description ?? null,
+        code,
+        clientName: body.clientName ?? null,
+        techStack: body.techStack ?? null,
+        status: 'PLANNING',
+        totalHours: body.totalHours,
+        value: body.value ?? null,
+        startDate: body.startDate ? new Date(body.startDate) : null,
+        deadline: body.deadline ? new Date(body.deadline) : null,
+        managerId,
+        teamLeadId,
+        departmentId,
+        milestones: {
+          create: body.milestones.map((m, i) => ({
+            name: m.name,
+            hours: m.hours,
+            order: i,
+            allocations: {
+              create: m.team.map((t) => ({ userId: t.userId, hours: t.hours })),
+            },
+          })),
+        },
+        assignments: {
+          create: memberIds.map((userId) => ({ userId })),
+        },
+      },
+      include: projectInclude,
+    });
+
+    await recordAudit(req, {
+      action: 'CREATE',
+      entityType: 'Project',
+      entityId: created.id,
+      entityLabel: `${created.name} (${code})`,
+      departmentId,
+      newValue: {
+        name: created.name,
+        code,
+        client: created.clientName,
+        department: department.name,
+        totalHours: created.totalHours,
+        deadline: created.deadline?.toISOString() ?? null,
+        milestones: body.milestones.map((m) => `${m.name} (${m.hours}h)`),
+      },
+    });
+    if (memberIds.length > 0) {
+      const dto = toProjectDto(created);
+      await recordAudit(req, {
+        action: 'PROJECT_ASSIGN',
+        entityType: 'Project',
+        entityId: created.id,
+        entityLabel: created.name,
+        departmentId,
+        newValue: { assignedMembers: dto.members.map((m) => m.name) },
+      });
+    }
+
+    res.status(201).json({ item: toProjectDto(created) });
+  }),
+);
+
+// Editable project details. Milestone structure changes go through change
+// requests instead of direct edits.
+const updateSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  clientName: z.string().trim().max(80).nullable().optional(),
+  techStack: z.string().trim().max(300).nullable().optional(),
+  description: z.string().trim().max(500).nullable().optional(),
+  managerId: z.string().nullable().optional(),
+  teamLeadId: z.string().nullable().optional(),
+  totalHours: z.number().int().min(1).max(100000).optional(),
+  value: z.number().int().min(0).nullable().optional(),
+  startDate: z.string().datetime().nullable().optional(),
+  deadline: z.string().datetime().nullable().optional(),
+  status: z.enum(['PLANNING', 'ACTIVE', 'ON_HOLD', 'AT_RISK', 'COMPLETED']).optional(),
+});
+
+projectsRouter.patch(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(updateSchema, req.body);
+
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      include: projectInclude,
+    });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    // The effective budget (base + CR hours) must always cover what the
+    // milestones already allocate — shrinking below that breaks the flow.
+    if (body.totalHours !== undefined) {
+      const allocated = project.milestones.reduce((s, m) => s + m.hours, 0);
+      const crHours = project.changeRequests.reduce((s, c) => s + c.additionalHours, 0);
+      if (body.totalHours + crHours < allocated) {
+        throw validationError(
+          `Hours limit exceeded — milestones already allocate ${allocated}h, but base ${body.totalHours}h + CR ${crHours}h would only be ${body.totalHours + crHours}h.`,
+        );
+      }
+    }
+
+    let managerId = project.managerId;
+    if (body.managerId !== undefined) {
+      if (body.managerId === null) {
+        managerId = null;
+      } else {
+        const manager = await prisma.user.findUnique({ where: { id: body.managerId } });
+        if (!manager || manager.role !== 'MANAGER' || manager.departmentId !== project.departmentId) {
+          throw validationError('Project manager must be a manager of the project department.');
+        }
+        managerId = manager.id;
+      }
+    }
+
+    const teamLeadId =
+      body.teamLeadId === undefined
+        ? project.teamLeadId
+        : await resolveProjectLead(body.teamLeadId, project.departmentId);
+
+    let updated = await prisma.project.update({
+      where: { id: project.id },
+      data: {
+        name: body.name ?? project.name,
+        clientName: body.clientName === undefined ? project.clientName : body.clientName,
+        techStack: body.techStack === undefined ? project.techStack : body.techStack,
+        description: body.description === undefined ? project.description : body.description,
+        managerId,
+        teamLeadId,
+        totalHours: body.totalHours ?? project.totalHours,
+        value: body.value === undefined ? project.value : body.value,
+        startDate:
+          body.startDate === undefined
+            ? project.startDate
+            : body.startDate
+              ? new Date(body.startDate)
+              : null,
+        deadline:
+          body.deadline === undefined
+            ? project.deadline
+            : body.deadline
+              ? new Date(body.deadline)
+              : null,
+        status: body.status ?? project.status,
+      },
+      include: projectInclude,
+    });
+
+    // Deadline/estimate edits can flip ACTIVE ↔ AT_RISK — but an explicit
+    // manual status choice always stands.
+    if (body.status === undefined) {
+      await syncProjectStatus(project.id);
+      updated = await prisma.project.findUniqueOrThrow({
+        where: { id: project.id },
+        include: projectInclude,
+      });
+    }
+
+    await recordAudit(req, {
+      action: 'UPDATE',
+      entityType: 'Project',
+      entityId: project.id,
+      entityLabel: updated.name,
+      departmentId: project.departmentId,
+      oldValue: {
+        name: project.name,
+        client: project.clientName,
+        techStack: project.techStack,
+        status: project.status,
+        totalHours: project.totalHours,
+        deadline: project.deadline?.toISOString() ?? null,
+        manager: project.manager?.name ?? null,
+      },
+      newValue: {
+        name: updated.name,
+        client: updated.clientName,
+        techStack: updated.techStack,
+        status: updated.status,
+        totalHours: updated.totalHours,
+        deadline: updated.deadline?.toISOString() ?? null,
+        manager: updated.manager?.name ?? null,
+      },
+    });
+    res.json({ item: toProjectDto(updated) });
+  }),
+);
+
+// ---- Change requests ----
+
+const ATTACHMENT_RE = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+$/;
+
+const crCreateSchema = z.object({
+  title: z.string().trim().min(2).max(140),
+  description: z.string().trim().max(1000).optional(),
+  changeType: z.enum(['SCOPE', 'PRICING', 'REQUIREMENT', 'OTHER']),
+  priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
+  additionalHours: z.number().int().min(0).max(100000),
+  additionalPrice: z.number().int().min(0).optional(),
+  milestoneId: z.string().optional(),
+  // Alternative to milestoneId: spin up a new milestone for this CR. Its
+  // hours may use the CR hours plus the project's unallocated pool.
+  newMilestone: z
+    .object({
+      name: z.string().trim().min(1).max(100),
+      hours: z.number().int().min(1).max(100000),
+      team: z
+        .array(z.object({ userId: z.string(), hours: z.number().int().min(1).max(100000) }))
+        .max(50)
+        .optional(),
+    })
+    .optional(),
+  // With an existing milestoneId: per-member hour allocations, drawn from the
+  // CR hours plus the project's unallocated pool.
+  team: z
+    .array(z.object({ userId: z.string(), hours: z.number().int().min(1).max(100000) }))
+    .max(50)
+    .optional(),
+  assigneeIds: z.array(z.string()).max(20).optional(),
+  attachmentName: z.string().trim().max(200).optional(),
+  attachmentUrl: z.string().regex(ATTACHMENT_RE).max(15_000_000).optional(),
+});
+
+projectsRouter.post(
+  '/:id/change-requests',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(crCreateSchema, req.body);
+
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      include: {
+        milestones: { select: { id: true, hours: true, order: true } },
+        changeRequests: { select: { additionalHours: true } },
+      },
+    });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    if (body.milestoneId && body.newMilestone) {
+      throw validationError('Pick an existing milestone or create a new one — not both.');
+    }
+    if (body.milestoneId && !project.milestones.some((m) => m.id === body.milestoneId)) {
+      throw validationError('The milestone must belong to this project.');
+    }
+    const crTeam = body.team ?? [];
+    if (crTeam.length > 0 && !body.milestoneId) {
+      throw validationError('Per-member hour allocations need an existing milestone selected.');
+    }
+    if (crTeam.length > 0 && new Set(crTeam.map((t) => t.userId)).size !== crTeam.length) {
+      throw validationError('The same member is allocated twice.');
+    }
+    // Members from either list must exist and belong to the department.
+    const assigneeIds = [
+      ...new Set(crTeam.length > 0 ? crTeam.map((t) => t.userId) : (body.assigneeIds ?? [])),
+    ];
+    if (assigneeIds.length > 0) {
+      const users = await prisma.user.findMany({
+        where: { id: { in: assigneeIds } },
+        select: { id: true, departmentId: true },
+      });
+      if (users.length !== assigneeIds.length) {
+        throw validationError('One or more team members do not exist.');
+      }
+      if (users.some((u) => u.departmentId !== project.departmentId)) {
+        throw forbidden('Change-request members must belong to the project department.');
+      }
+    }
+
+    // The pool a CR can hand out: its own hours + whatever is unallocated.
+    const existingCrHours = project.changeRequests.reduce((s, c) => s + c.additionalHours, 0);
+    const allocatedMs = project.milestones.reduce((s, m) => s + m.hours, 0);
+    const unallocated = project.totalHours + existingCrHours - allocatedMs;
+    const crTeamSum = crTeam.reduce((s, t) => s + t.hours, 0);
+    if (crTeamSum > Math.max(0, unallocated) + body.additionalHours) {
+      throw validationError(
+        `Hours limit exceeded — only ${Math.max(0, unallocated) + body.additionalHours}h assignable (${Math.max(0, unallocated)}h unallocated + ${body.additionalHours}h from this CR).`,
+      );
+    }
+
+    // New milestone path: its budget is the CR hours plus whatever the
+    // project already has unallocated.
+    let newMilestoneId: string | null = null;
+    if (body.newMilestone) {
+      const nm = body.newMilestone;
+      const available = Math.max(0, unallocated) + body.additionalHours;
+      if (nm.hours > available) {
+        throw validationError(
+          `Hours limit exceeded — only ${Math.max(0, available)}h available for the new milestone (${Math.max(0, unallocated)}h unallocated + ${body.additionalHours}h from this CR).`,
+        );
+      }
+      const team = nm.team ?? [];
+      const teamSum = team.reduce((s, t) => s + t.hours, 0);
+      if (teamSum > nm.hours) {
+        throw validationError(
+          `Hours limit exceeded — the milestone team allocates ${teamSum}h of ${nm.hours}h.`,
+        );
+      }
+      const teamIds = team.map((t) => t.userId);
+      if (new Set(teamIds).size !== teamIds.length) {
+        throw validationError('The same member is allocated twice.');
+      }
+      if (teamIds.length > 0) {
+        const users = await prisma.user.findMany({
+          where: { id: { in: teamIds } },
+          select: { id: true, departmentId: true },
+        });
+        if (users.length !== teamIds.length) {
+          throw validationError('One or more milestone members do not exist.');
+        }
+        if (users.some((u) => u.departmentId !== project.departmentId)) {
+          throw forbidden('Milestone members must belong to the project department.');
+        }
+      }
+      const order = project.milestones.reduce((mx, m) => Math.max(mx, m.order), 0) + 1;
+      const ms = await prisma.milestone.create({
+        data: {
+          projectId: project.id,
+          name: `M${order}-${nm.name}`,
+          hours: nm.hours,
+          order,
+          allocations: { create: team.map((t) => ({ userId: t.userId, hours: t.hours })) },
+        },
+      });
+      if (teamIds.length > 0) {
+        await prisma.projectAssignment.createMany({
+          data: teamIds.map((userId) => ({ projectId: project.id, userId })),
+          skipDuplicates: true,
+        });
+      }
+      newMilestoneId = ms.id;
+    }
+
+    const count = await prisma.changeRequest.count({ where: { projectId: project.id } });
+    const code = `CR-${String(count + 1).padStart(3, '0')}`;
+
+    // No approval workflow: a change request applies the moment it is added.
+    const created = await prisma.changeRequest.create({
+      data: {
+        code,
+        projectId: project.id,
+        title: body.title,
+        description: body.description ?? null,
+        changeType: body.changeType,
+        priority: body.priority,
+        status: 'APPROVED',
+        additionalHours: body.additionalHours,
+        additionalPrice: body.additionalPrice ?? null,
+        milestoneId: body.milestoneId ?? newMilestoneId,
+        requestedById: actor.id,
+        attachmentName: body.attachmentName ?? null,
+        attachmentUrl: body.attachmentUrl ?? null,
+        assignees: { create: assigneeIds.map((userId) => ({ userId })) },
+      },
+    });
+    // Extra CR members join the project team right away.
+    if (assigneeIds.length > 0) {
+      await prisma.projectAssignment.createMany({
+        data: assigneeIds.map((userId) => ({ projectId: project.id, userId })),
+        skipDuplicates: true,
+      });
+    }
+
+    // Simple flow for the new hours/resources: a CR aimed at an EXISTING
+    // milestone grows it — by the CR hours, or by the team's total when the
+    // explicit allocations pull extra from the unallocated pool. A NEW
+    // milestone was already sized explicitly above; without any milestone the
+    // hours stay in the project's Unallocated pool.
+    if (body.milestoneId) {
+      const ms = await prisma.milestone.findUniqueOrThrow({
+        where: { id: body.milestoneId },
+      });
+      const increase = Math.max(body.additionalHours, crTeamSum);
+      await prisma.milestone.update({
+        where: { id: ms.id },
+        data: {
+          hours: ms.hours + increase,
+          // New scope reopens a finished milestone.
+          status: ms.status === 'COMPLETED' ? 'IN_PROGRESS' : ms.status,
+        },
+      });
+      if (crTeam.length > 0) {
+        // Explicit per-member hours from the drawer.
+        for (const t of crTeam) {
+          await prisma.milestoneAllocation.upsert({
+            where: { milestoneId_userId: { milestoneId: ms.id, userId: t.userId } },
+            create: { milestoneId: ms.id, userId: t.userId, hours: t.hours },
+            update: { hours: { increment: t.hours } },
+          });
+        }
+      } else if (assigneeIds.length > 0) {
+        // No explicit hours given — members share the CR hours equally.
+        const share = Math.floor(body.additionalHours / assigneeIds.length);
+        let remainder = body.additionalHours - share * assigneeIds.length;
+        for (const userId of assigneeIds) {
+          const add = share + (remainder > 0 ? 1 : 0);
+          if (remainder > 0) remainder--;
+          await prisma.milestoneAllocation.upsert({
+            where: { milestoneId_userId: { milestoneId: ms.id, userId } },
+            create: { milestoneId: ms.id, userId, hours: add },
+            update: { hours: { increment: add } },
+          });
+        }
+      }
+    }
+
+    await recordAudit(req, {
+      action: 'CREATE',
+      entityType: 'ChangeRequest',
+      entityId: created.id,
+      entityLabel: `${code} — ${created.title}`,
+      departmentId: project.departmentId,
+      newValue: {
+        project: project.name,
+        changeType: created.changeType,
+        priority: created.priority,
+        additionalHours: created.additionalHours,
+        additionalPrice: created.additionalPrice,
+      },
+    });
+
+    // New scope can restart a completed/planning project.
+    await syncProjectStatus(project.id);
+
+    const full = await prisma.project.findUniqueOrThrow({
+      where: { id: project.id },
+      include: projectInclude,
+    });
+    res.status(201).json({ item: toProjectDto(full) });
+  }),
+);
+
+// ---- Milestone status & hours ----
+// Milestones auto-start when work begins on their tasks (see tasks route);
+// completing (or reopening) one is an explicit manager/CEO decision here.
+// Editing hours routes the project's unallocated pool into a milestone.
+const milestoneUpdateSchema = z
+  .object({
+    status: z.enum(['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED']).optional(),
+    hours: z.number().int().min(1).max(100000).optional(),
+    name: z.string().trim().min(1).max(100).optional(),
+    // Full desired allocation set — members not in it are removed (only
+    // allowed when they have no tasks in this milestone).
+    team: z
+      .array(z.object({ userId: z.string(), hours: z.number().int().min(0).max(100000) }))
+      .max(50)
+      .optional(),
+  })
+  .refine(
+    (b) =>
+      b.status !== undefined ||
+      b.hours !== undefined ||
+      b.name !== undefined ||
+      b.team !== undefined,
+    { message: 'Nothing to update.' },
+  );
+
+projectsRouter.patch(
+  '/:id/milestones/:milestoneId',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(milestoneUpdateSchema, req.body);
+
+    const milestone = await prisma.milestone.findUnique({
+      where: { id: req.params.milestoneId },
+      include: { project: { select: { id: true, name: true, departmentId: true } } },
+    });
+    if (!milestone || milestone.projectId !== req.params.id) {
+      throw notFound('Milestone not found.');
+    }
+    if (actor.role === 'MANAGER' && milestone.project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+    if (body.status === 'COMPLETED' && milestone.status === 'NOT_STARTED') {
+      throw validationError('Start the milestone before marking it complete.');
+    }
+
+    const changes: { status?: string; hours?: number; name?: string } = {};
+    if (body.status && body.status !== milestone.status) changes.status = body.status;
+    if (body.name && body.name !== milestone.name) changes.name = body.name;
+
+    if (body.hours !== undefined && body.hours !== milestone.hours) {
+      // Up: must fit inside the project budget (base + CR hours).
+      const project = await prisma.project.findUniqueOrThrow({
+        where: { id: milestone.projectId },
+        include: {
+          milestones: { select: { id: true, hours: true } },
+          changeRequests: { select: { additionalHours: true } },
+        },
+      });
+      const crHours = project.changeRequests.reduce((s, c) => s + c.additionalHours, 0);
+      const budget = project.totalHours + crHours;
+      const otherMs = project.milestones
+        .filter((m) => m.id !== milestone.id)
+        .reduce((s, m) => s + m.hours, 0);
+      if (otherMs + body.hours > budget) {
+        throw validationError(
+          `Hours limit exceeded — only ${Math.max(0, budget - otherMs)}h available for this milestone (project budget ${budget}h, other milestones ${otherMs}h).`,
+        );
+      }
+      // Down: can't cut below what the team and tasks already use.
+      const allocSum =
+        (
+          await prisma.milestoneAllocation.aggregate({
+            where: { milestoneId: milestone.id },
+            _sum: { hours: true },
+          })
+        )._sum.hours ?? 0;
+      if (body.hours < allocSum) {
+        throw validationError(
+          `The milestone team already has ${allocSum}h allocated — hours can't go below that.`,
+        );
+      }
+      const taskSum =
+        (
+          await prisma.task.aggregate({
+            where: { milestoneId: milestone.id },
+            _sum: { allocatedHours: true },
+          })
+        )._sum.allocatedHours ?? 0;
+      if (body.hours < taskSum) {
+        throw validationError(
+          `Tasks in this milestone already use ${taskSum}h — hours can't go below that.`,
+        );
+      }
+      changes.hours = body.hours;
+    }
+
+    // Team replacement — validated against the tasks already in the milestone.
+    if (body.team) {
+      const targetHours = changes.hours ?? milestone.hours;
+      const teamIds = body.team.map((t) => t.userId);
+      if (new Set(teamIds).size !== teamIds.length) {
+        throw validationError('The same member is allocated twice.');
+      }
+      const teamSum = body.team.reduce((s, t) => s + t.hours, 0);
+      if (teamSum > targetHours) {
+        throw validationError(
+          `Hours limit exceeded — the team allocates ${teamSum}h of ${targetHours}h.`,
+        );
+      }
+      if (teamIds.length > 0) {
+        const users = await prisma.user.findMany({
+          where: { id: { in: teamIds } },
+          select: { id: true, departmentId: true },
+        });
+        if (users.length !== teamIds.length) {
+          throw validationError('One or more team members do not exist.');
+        }
+        if (users.some((u) => u.departmentId !== milestone.project.departmentId)) {
+          throw forbidden('Team members must belong to the project department.');
+        }
+      }
+      const taskLoads = await prisma.task.groupBy({
+        by: ['assigneeId'],
+        where: { milestoneId: milestone.id, assigneeId: { not: null } },
+        _count: { _all: true },
+        _sum: { allocatedHours: true },
+      });
+      const current = await prisma.milestoneAllocation.findMany({
+        where: { milestoneId: milestone.id },
+      });
+      for (const cur of current) {
+        if (!teamIds.includes(cur.userId)) {
+          const load = taskLoads.find((t) => t.assigneeId === cur.userId);
+          if (load && load._count._all > 0) {
+            throw validationError(
+              'A member with tasks in this milestone cannot be removed from its team.',
+            );
+          }
+        }
+      }
+      for (const t of body.team) {
+        const used = taskLoads.find((x) => x.assigneeId === t.userId)?._sum.allocatedHours ?? 0;
+        if (t.hours < used) {
+          throw validationError(
+            `Hours limit exceeded — a member already has ${used}h of tasks in this milestone.`,
+          );
+        }
+      }
+    }
+
+    if (Object.keys(changes).length > 0 || body.team) {
+      if (Object.keys(changes).length > 0) {
+        await prisma.milestone.update({
+          where: { id: milestone.id },
+          data: changes,
+        });
+      }
+      if (body.team) {
+        const teamIds = body.team.map((t) => t.userId);
+        await prisma.milestoneAllocation.deleteMany({
+          where: {
+            milestoneId: milestone.id,
+            ...(teamIds.length > 0 ? { userId: { notIn: teamIds } } : {}),
+          },
+        });
+        for (const t of body.team) {
+          await prisma.milestoneAllocation.upsert({
+            where: { milestoneId_userId: { milestoneId: milestone.id, userId: t.userId } },
+            create: { milestoneId: milestone.id, userId: t.userId, hours: t.hours },
+            update: { hours: t.hours },
+          });
+        }
+        if (teamIds.length > 0) {
+          await prisma.projectAssignment.createMany({
+            data: teamIds.map((userId) => ({ projectId: milestone.projectId, userId })),
+            skipDuplicates: true,
+          });
+        }
+      }
+      await recordAudit(req, {
+        action: 'UPDATE',
+        entityType: 'Milestone',
+        entityId: milestone.id,
+        entityLabel: changes.name ?? milestone.name,
+        departmentId: milestone.project.departmentId,
+        oldValue: { name: milestone.name, status: milestone.status, hours: milestone.hours },
+        newValue: {
+          name: changes.name ?? milestone.name,
+          status: changes.status ?? milestone.status,
+          hours: changes.hours ?? milestone.hours,
+          ...(body.team ? { teamSize: body.team.length } : {}),
+        },
+      });
+    }
+
+    // Manual milestone moves ripple up: completing the last one completes
+    // the project, reopening one reopens it.
+    await syncProjectStatus(milestone.projectId);
+
+    const full = await prisma.project.findUniqueOrThrow({
+      where: { id: milestone.projectId },
+      include: projectInclude,
+    });
+    res.json({ item: toProjectDto(full) });
+  }),
+);
+
+// Adding a milestone routes unallocated budget (base + CR) into the plan.
+const milestoneCreateSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  hours: z.number().int().min(1).max(100000),
+  team: z
+    .array(z.object({ userId: z.string(), hours: z.number().int().min(1).max(100000) }))
+    .max(50)
+    .optional(),
+});
+
+projectsRouter.post(
+  '/:id/milestones',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(milestoneCreateSchema, req.body);
+
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      include: {
+        milestones: { select: { hours: true, order: true } },
+        changeRequests: { select: { additionalHours: true } },
+      },
+    });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    const crHours = project.changeRequests.reduce((s, c) => s + c.additionalHours, 0);
+    const budget = project.totalHours + crHours;
+    const allocated = project.milestones.reduce((s, m) => s + m.hours, 0);
+    if (allocated + body.hours > budget) {
+      throw validationError(
+        `Hours limit exceeded — only ${Math.max(0, budget - allocated)}h are unallocated (project budget ${budget}h, milestones ${allocated}h).`,
+      );
+    }
+
+    const team = body.team ?? [];
+    const teamSum = team.reduce((s, t) => s + t.hours, 0);
+    if (teamSum > body.hours) {
+      throw validationError(
+        `The milestone team over-allocates it (${teamSum}h/${body.hours}h).`,
+      );
+    }
+    const memberIds = team.map((t) => t.userId);
+    if (new Set(memberIds).size !== memberIds.length) {
+      throw validationError('The same member is allocated twice.');
+    }
+    if (memberIds.length > 0) {
+      const users = await prisma.user.findMany({
+        where: { id: { in: memberIds } },
+        select: { id: true, departmentId: true },
+      });
+      if (users.length !== memberIds.length) {
+        throw validationError('One or more team members do not exist.');
+      }
+      if (users.some((u) => u.departmentId !== project.departmentId)) {
+        throw forbidden('Team members must belong to the project department.');
+      }
+    }
+
+    const order = project.milestones.reduce((mx, m) => Math.max(mx, m.order), 0) + 1;
+    const created = await prisma.milestone.create({
+      data: {
+        projectId: project.id,
+        name: `M${order}-${body.name}`,
+        hours: body.hours,
+        order,
+        allocations: { create: team.map((t) => ({ userId: t.userId, hours: t.hours })) },
+      },
+    });
+    if (memberIds.length > 0) {
+      await prisma.projectAssignment.createMany({
+        data: memberIds.map((userId) => ({ projectId: project.id, userId })),
+        skipDuplicates: true,
+      });
+    }
+    await recordAudit(req, {
+      action: 'CREATE',
+      entityType: 'Milestone',
+      entityId: created.id,
+      entityLabel: created.name,
+      departmentId: project.departmentId,
+      newValue: { project: project.name, hours: body.hours, teamSize: team.length },
+    });
+
+    // A fresh milestone on a completed project reopens it.
+    await syncProjectStatus(project.id);
+
+    const full = await prisma.project.findUniqueOrThrow({
+      where: { id: project.id },
+      include: projectInclude,
+    });
+    res.status(201).json({ item: toProjectDto(full) });
+  }),
+);
+
+const documentSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  url: z.string().regex(ATTACHMENT_RE).max(15_000_000),
+  size: z.number().int().min(0).max(11_000_000).optional(),
+});
+
+projectsRouter.post(
+  '/:id/documents',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(documentSchema, req.body);
+
+    const project = await prisma.project.findUnique({ where: { id: req.params.id } });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    const doc = await prisma.projectDocument.create({
+      data: {
+        projectId: project.id,
+        name: body.name,
+        url: body.url,
+        size: body.size ?? 0,
+        uploadedById: actor.id,
+      },
+    });
+    await recordAudit(req, {
+      action: 'CREATE',
+      entityType: 'ProjectDocument',
+      entityId: doc.id,
+      entityLabel: doc.name,
+      departmentId: project.departmentId,
+      newValue: { project: project.name, size: doc.size },
+    });
+
+    const full = await prisma.project.findUniqueOrThrow({
+      where: { id: project.id },
+      include: projectInclude,
+    });
+    res.status(201).json({ item: toProjectDto(full) });
+  }),
+);
+
+projectsRouter.delete(
+  '/:id/documents/:docId',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const doc = await prisma.projectDocument.findUnique({
+      where: { id: req.params.docId },
+      include: { project: { select: { id: true, name: true, departmentId: true } } },
+    });
+    if (!doc || doc.projectId !== req.params.id) throw notFound('Document not found.');
+    if (actor.role === 'MANAGER' && doc.project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    await prisma.projectDocument.delete({ where: { id: doc.id } });
+    await recordAudit(req, {
+      action: 'DELETE',
+      entityType: 'ProjectDocument',
+      entityId: doc.id,
+      entityLabel: doc.name,
+      departmentId: doc.project.departmentId,
+      oldValue: { project: doc.project.name },
+    });
+
+    const full = await prisma.project.findUniqueOrThrow({
+      where: { id: doc.projectId },
+      include: projectInclude,
+    });
+    res.json({ item: toProjectDto(full) });
+  }),
+);
+
+/** Field-level diff of an audit entry's sanitized old/new JSON payloads. */
+function diffAuditValues(
+  oldValue: string | null,
+  newValue: string | null,
+): Array<{ field: string; from: string | null; to: string | null }> {
+  const parse = (raw: string | null): Record<string, unknown> => {
+    if (!raw) return {};
+    try {
+      const v = JSON.parse(raw);
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  };
+  const o = parse(oldValue);
+  const n = parse(newValue);
+  const fmt = (v: unknown): string | null =>
+    v === null || v === undefined || v === '' ? null : String(v);
+  const out: Array<{ field: string; from: string | null; to: string | null }> = [];
+  for (const key of new Set([...Object.keys(o), ...Object.keys(n)])) {
+    const from = fmt(o[key]);
+    const to = fmt(n[key]);
+    if (from !== to) out.push({ field: key, from, to });
+  }
+  return out;
+}
+
+// Activity tab: the project's slice of the audit trail — the project itself,
+// its tasks, change requests and documents.
+/**
+ * Hours already spent on a project, broken down by person and by task.
+ *
+ * The breakdown is built from TimeLog — what people actually booked through
+ * the workday timer — while the header's "used" figure is the project's
+ * running counter. The two are returned side by side so a gap (hours set on
+ * the project directly, or work that predates time logging) is visible rather
+ * than silently showing a smaller total.
+ */
+projectsRouter.get(
+  '/:id/time',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, departmentId: true, usedHours: true, totalHours: true },
+    });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only view projects in your own department.');
+    }
+
+    const where = { projectId: project.id };
+
+    // One grouped read covers both breakdowns: per-task totals and per-person
+    // totals are both sums over these (task, person) cells.
+    const [cells, span, entryTotal] = await Promise.all([
+      prisma.timeLog.groupBy({
+        by: ['taskId', 'userId'],
+        where,
+        _sum: { hours: true },
+        _count: { _all: true },
+      }),
+      prisma.timeLog.aggregate({
+        where,
+        _sum: { hours: true },
+        _min: { date: true },
+        _max: { date: true },
+      }),
+      prisma.timeLog.count({ where }),
+    ]);
+
+    const userIds = [...new Set(cells.map((c) => c.userId))];
+    const taskIds = [...new Set(cells.map((c) => c.taskId).filter((id) => id !== null))];
+    const [users, tasks] = await Promise.all([
+      prisma.user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, name: true, title: true, avatarUrl: true },
+      }),
+      prisma.task.findMany({
+        where: { id: { in: taskIds } },
+        select: { id: true, title: true, status: true, allocatedHours: true },
+      }),
+    ]);
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const taskById = new Map(tasks.map((t) => [t.id, t]));
+
+    const contributor = (userId: string, hours: number, entries: number) => {
+      const u = userById.get(userId);
+      return {
+        id: userId,
+        name: u?.name ?? 'Removed user',
+        title: u?.title ?? null,
+        avatarUrl: u?.avatarUrl ?? null,
+        hours,
+        entries,
+      };
+    };
+
+    // Per person, across the whole project.
+    const personTotals = new Map<string, { hours: number; entries: number }>();
+    // Per task, with each task keeping its own per-person split.
+    const taskTotals = new Map<
+      string,
+      { hours: number; entries: number; people: Map<string, { hours: number; entries: number }> }
+    >();
+
+    for (const c of cells) {
+      const hours = c._sum.hours ?? 0;
+      const entries = c._count._all;
+
+      const person = personTotals.get(c.userId) ?? { hours: 0, entries: 0 };
+      person.hours += hours;
+      person.entries += entries;
+      personTotals.set(c.userId, person);
+
+      // Work booked without a task groups under one bucket, not one per row.
+      const key = c.taskId ?? '';
+      const task = taskTotals.get(key) ?? { hours: 0, entries: 0, people: new Map() };
+      task.hours += hours;
+      task.entries += entries;
+      task.people.set(c.userId, { hours, entries });
+      taskTotals.set(key, task);
+    }
+
+    const byPerson = [...personTotals.entries()]
+      .map(([userId, t]) => contributor(userId, t.hours, t.entries))
+      .sort((a, b) => b.hours - a.hours);
+
+    const byTask = [...taskTotals.entries()]
+      .map(([taskId, t]) => {
+        const task = taskId ? taskById.get(taskId) : undefined;
+        return {
+          task: task
+            ? {
+                id: task.id,
+                title: task.title,
+                status: task.status,
+                allocatedHours: task.allocatedHours,
+              }
+            : null,
+          hours: t.hours,
+          entries: t.entries,
+          contributors: [...t.people.entries()]
+            .map(([userId, p]) => contributor(userId, p.hours, p.entries))
+            .sort((a, b) => b.hours - a.hours),
+        };
+      })
+      .sort((a, b) => b.hours - a.hours);
+
+    // The raw log pages on its own; the summaries always cover the whole set.
+    const params = readPageParams(req, 20);
+    const rows = await prisma.timeLog.findMany({
+      where,
+      orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        id: true,
+        date: true,
+        hours: true,
+        description: true,
+        user: { select: { id: true, name: true, avatarUrl: true } },
+        task: { select: { id: true, title: true } },
+      },
+      ...(params ? pageArgs(params) : { take: 100 }),
+    });
+
+    res.json({
+      recordedHours: project.usedHours,
+      loggedHours: span._sum.hours ?? 0,
+      totalHours: project.totalHours,
+      entryCount: entryTotal,
+      firstDate: span._min.date ?? null,
+      lastDate: span._max.date ?? null,
+      byPerson,
+      byTask,
+      entries: pageResponse(rows, entryTotal, params),
+    });
+  }),
+);
+
+projectsRouter.get(
+  '/:id/activity',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      select: {
+        id: true,
+        departmentId: true,
+        tasks: { select: { id: true } },
+        milestones: { select: { id: true } },
+        changeRequests: { select: { id: true } },
+        documents: { select: { id: true } },
+      },
+    });
+    if (!project) throw notFound('Project not found.');
+    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+      throw forbidden('You can only view projects in your own department.');
+    }
+
+    const activityWhere = {
+      OR: [
+          { entityType: 'Project', entityId: project.id },
+          { entityType: 'Task', entityId: { in: project.tasks.map((t) => t.id) } },
+          { entityType: 'Milestone', entityId: { in: project.milestones.map((m) => m.id) } },
+          {
+            entityType: 'ChangeRequest',
+            entityId: { in: project.changeRequests.map((c) => c.id) },
+          },
+        {
+          entityType: 'ProjectDocument',
+          entityId: { in: project.documents.map((d) => d.id) },
+        },
+      ],
+    };
+    const params = readPageParams(req, 20);
+    const [total, logs] = await Promise.all([
+      prisma.auditLog.count({ where: activityWhere }),
+      prisma.auditLog.findMany({
+        where: activityWhere,
+        orderBy: { createdAt: 'desc' },
+        // Unpaginated callers still get a sane cap.
+        ...(params ? pageArgs(params) : { take: 100 }),
+      }),
+    ]);
+    res.json(
+      pageResponse(
+        logs.map((l) => ({
+        id: l.id,
+        action: l.action,
+        entityType: l.entityType,
+        entityLabel: l.entityLabel,
+        userName: l.userName,
+        createdAt: l.createdAt.toISOString(),
+        changes: diffAuditValues(l.oldValue, l.newValue),
+        })),
+        total,
+        params,
+      ),
+    );
+  }),
+);

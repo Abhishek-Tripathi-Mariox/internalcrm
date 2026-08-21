@@ -1,0 +1,761 @@
+// Shared contracts between the backend API and all three portals.
+
+export type Role = 'SUPER_ADMIN' | 'MANAGER' | 'TEAM_LEAD' | 'EMPLOYEE';
+export type Portal = 'ceo' | 'manager' | 'employee';
+export type UserStatus = 'ACTIVE' | 'INACTIVE';
+export type ProjectStatus = 'PLANNING' | 'ACTIVE' | 'ON_HOLD' | 'AT_RISK' | 'COMPLETED';
+export type MilestoneStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
+export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'REVIEW' | 'QA' | 'DONE' | 'BUG';
+
+/**
+ * Built-in kanban column order. BUG lives in its own Bugs list view.
+ * Custom statuses are working statuses: they slot in before DONE — see
+ * `TaskOptionsDto.statuses`, which is what the board actually renders.
+ */
+export const TASK_STATUS_ORDER: TaskStatus[] = ['TODO', 'IN_PROGRESS', 'REVIEW', 'QA', 'DONE'];
+
+/** The two statuses the auto-status rules key off; everything else is "working". */
+export const TASK_STATUS_TODO = 'TODO';
+export const TASK_STATUS_DONE = 'DONE';
+
+/** Every selectable task status (workflow columns + Bug). */
+export const ALL_TASK_STATUSES: TaskStatus[] = [...TASK_STATUS_ORDER, 'BUG'];
+
+export type AuditAction =
+  | 'CREATE'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'ASSIGN'
+  | 'UNASSIGN'
+  | 'LOGIN'
+  | 'LOGIN_DENIED'
+  | 'LOGOUT'
+  | 'ROLE_CHANGE'
+  | 'DEPARTMENT_CHANGE'
+  | 'PROJECT_ASSIGN'
+  | 'TASK_ASSIGN'
+  | 'PASSWORD_CHANGE'
+  | 'PASSWORD_RESET';
+
+/**
+ * Which roles each portal serves. The backend enforces this on login and on
+ * every request. The employee portal hosts team leads too: they get the same
+ * self-service screens plus a read-only view of their own team.
+ */
+export const PORTAL_ROLES: Record<Portal, Role[]> = {
+  ceo: ['SUPER_ADMIN'],
+  manager: ['MANAGER'],
+  employee: ['EMPLOYEE', 'TEAM_LEAD'],
+};
+
+export interface DepartmentRef {
+  id: string;
+  name: string;
+}
+
+export interface UserDto {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  title: string | null;
+  status: UserStatus;
+  phone: string | null;
+  joinedAt: string | null;
+  salary: number | null;
+  skills: string | null;
+  notes: string | null;
+  avatarUrl: string | null;
+  department: DepartmentRef | null;
+  /**
+   * The TEAM_LEADs this member reports to (employees only). More than one is
+   * allowed: a shared resource sits under every lead who needs to see them.
+   */
+  teamLeads: Array<{ id: string; name: string }>;
+  /** The MANAGER this member reports to (team leads only). */
+  manager: { id: string; name: string } | null;
+  createdAt: string;
+}
+
+export interface DepartmentDto {
+  id: string;
+  name: string;
+  description: string | null;
+  head: { id: string; name: string } | null;
+  managerCount: number;
+  teamLeadCount: number;
+  employeeCount: number;
+  projectCount: number;
+  taskCount: number;
+}
+
+export type ChangeType = 'SCOPE' | 'PRICING' | 'REQUIREMENT' | 'OTHER';
+export type Priority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type CrPriority = Priority;
+export type CrStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+/** Most urgent first — used to sort boards and bug lists. */
+export const PRIORITY_ORDER: Priority[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+
+/** A task status or priority added by a manager — the only editable kind. */
+export interface TaskOptionItemDto {
+  id: string;
+  kind: 'STATUS' | 'PRIORITY';
+  value: string;
+}
+
+/**
+ * Merged task vocabulary: built-in values plus whatever the team added.
+ * `statuses` is board order (custom ones before Done, Bug last); `priorities`
+ * is urgency order (custom ones rank below Low).
+ */
+export interface TaskOptionsDto {
+  statuses: string[];
+  priorities: string[];
+  custom: TaskOptionItemDto[];
+}
+
+/** Urgency rank for sorting — unknown/custom values sort last. */
+export function priorityRank(priority: string, order: string[] = PRIORITY_ORDER): number {
+  const i = order.indexOf(priority);
+  return i === -1 ? order.length : i;
+}
+
+export interface ChangeRequestDto {
+  id: string;
+  code: string;
+  title: string;
+  description: string | null;
+  changeType: ChangeType;
+  priority: CrPriority;
+  status: CrStatus;
+  additionalHours: number;
+  additionalPrice: number | null;
+  milestoneId: string | null;
+  milestoneName: string | null;
+  requestedBy: { id: string; name: string } | null;
+  assignees: Array<{ id: string; name: string }>;
+  attachmentName: string | null;
+  attachmentUrl: string | null;
+  createdAt: string;
+}
+
+export interface CreateChangeRequestInput {
+  title: string;
+  description?: string;
+  changeType: ChangeType;
+  priority: CrPriority;
+  additionalHours: number;
+  additionalPrice?: number;
+  milestoneId?: string;
+  /** Create a brand-new milestone for this CR (instead of milestoneId). Its
+   * hours may use the CR hours plus the project's unallocated pool. */
+  newMilestone?: {
+    name: string;
+    hours: number;
+    team?: Array<{ userId: string; hours: number }>;
+  };
+  /** With an EXISTING milestoneId: per-member hour allocations, drawn from the
+   * CR hours plus the project's unallocated pool. */
+  team?: Array<{ userId: string; hours: number }>;
+  assigneeIds?: string[];
+  attachmentName?: string;
+  attachmentUrl?: string;
+}
+
+export interface MilestoneDto {
+  id: string;
+  name: string;
+  hours: number;
+  order: number;
+  status: MilestoneStatus;
+  allocations: Array<{
+    userId: string;
+    userName: string;
+    userTitle: string | null;
+    hours: number;
+  }>;
+}
+
+export interface ProjectDto {
+  id: string;
+  name: string;
+  description: string | null;
+  code: string | null;
+  clientName: string | null;
+  /** Optional, comma separated — e.g. "React, Node.js, PostgreSQL". */
+  techStack: string | null;
+  status: ProjectStatus;
+  department: DepartmentRef;
+  manager: { id: string; name: string } | null;
+  /** The TEAM_LEAD running delivery — drives who can be allocated hours. */
+  teamLead: { id: string; name: string } | null;
+  totalHours: number;
+  usedHours: number;
+  value: number | null;
+  startDate: string | null;
+  deadline: string | null;
+  /** First milestone not yet completed (by order), if any. */
+  currentMilestone: string | null;
+  members: Array<{ id: string; name: string; title: string | null }>;
+  milestones: MilestoneDto[];
+  changeRequests: ChangeRequestDto[];
+  documents: ProjectDocumentDto[];
+  taskCount: number;
+  memberCount: number;
+}
+
+export interface ProjectDocumentDto {
+  id: string;
+  name: string;
+  /** base64 data URL — downloads directly in the browser. */
+  url: string;
+  /** Original file size in bytes. */
+  size: number;
+  uploadedBy: { id: string; name: string } | null;
+  createdAt: string;
+}
+
+/** One row of the project's Activity tab, assembled from the audit trail. */
+export interface ProjectActivityDto {
+  id: string;
+  action: string;
+  entityType: string;
+  entityLabel: string | null;
+  userName: string;
+  createdAt: string;
+  /** Field-level detail: what changed (from → to); on creates `from` is null. */
+  changes: Array<{ field: string; from: string | null; to: string | null }>;
+}
+
+/** Sum of change-request hours — CRs apply immediately, there is no approval step. */
+export function crApprovedHours(p: Pick<ProjectDto, 'changeRequests'>): number {
+  return p.changeRequests.reduce((s, cr) => s + cr.additionalHours, 0);
+}
+
+/** Payload for creating a project from the New Project drawer. */
+export interface CreateProjectInput {
+  name: string;
+  clientName?: string;
+  techStack?: string;
+  description?: string;
+  departmentId?: string;
+  managerId?: string;
+  teamLeadId?: string;
+  totalHours: number;
+  value?: number;
+  startDate?: string;
+  deadline?: string;
+  milestones: Array<{
+    name: string;
+    hours: number;
+    team: Array<{ userId: string; hours: number }>;
+  }>;
+}
+
+export interface TaskAttachmentDto {
+  id: string;
+  name: string;
+  /** base64 data URL — null for note-only entries (e.g. QA comments). */
+  url: string | null;
+  /** Per-attachment description, e.g. what the screenshot shows. */
+  note: string | null;
+  size: number;
+  uploadedBy: { id: string; name: string } | null;
+  createdAt: string;
+}
+
+export interface TaskDto {
+  id: string;
+  title: string;
+  description: string | null;
+  /** Built-in TaskStatus key, or a team-added status. */
+  status: string;
+  /** Built-in Priority key, or a team-added priority. */
+  priority: string;
+  allocatedHours: number;
+  dueDate: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  milestoneId: string | null;
+  milestoneName: string | null;
+  departmentId: string;
+  departmentName: string;
+  assignee: { id: string; name: string } | null;
+  attachments: TaskAttachmentDto[];
+}
+
+export interface AuditLogDto {
+  id: string;
+  userId: string | null;
+  userName: string;
+  userRole: string;
+  action: AuditAction;
+  entityType: string;
+  entityId: string | null;
+  entityLabel: string | null;
+  departmentName: string | null;
+  oldValue: Record<string, unknown> | null;
+  newValue: Record<string, unknown> | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+export interface DepartmentSummary {
+  id: string;
+  name: string;
+  managerCount: number;
+  teamLeadCount: number;
+  employeeCount: number;
+  projectCount: number;
+  pendingTaskCount: number;
+}
+
+export interface CeoDashboardDto {
+  kind: 'ceo';
+  totalEmployees: number;
+  totalManagers: number;
+  totalTeamLeads: number;
+  totalDepartments: number;
+  activeProjects: number;
+  pendingTasks: number;
+  departments: DepartmentSummary[];
+}
+
+export interface ManagerDashboardDto {
+  kind: 'manager';
+  department: DepartmentRef;
+  teamSize: number;
+  activeProjects: number;
+  pendingTasks: number;
+  completedTasks: number;
+  team: Array<Pick<UserDto, 'id' | 'name' | 'title' | 'status'>>;
+}
+
+export interface EmployeeDashboardDto {
+  kind: 'employee';
+  department: DepartmentRef | null;
+  myProjects: number;
+  myTasks: number;
+  pendingTasks: number;
+  completedTasks: number;
+  recentTasks: TaskDto[];
+}
+
+/** One row of a team lead's team list: the member plus their task counts. */
+export interface TeamMemberDto {
+  id: string;
+  name: string;
+  email: string;
+  title: string | null;
+  status: UserStatus;
+  avatarUrl: string | null;
+  pendingTasks: number;
+  completedTasks: number;
+}
+
+/** Team lead dashboard: own workload first, then the team they lead. */
+export interface TeamLeadDashboardDto {
+  kind: 'teamlead';
+  department: DepartmentRef | null;
+  myProjects: number;
+  myTasks: number;
+  pendingTasks: number;
+  completedTasks: number;
+  recentTasks: TaskDto[];
+  teamSize: number;
+  teamPendingTasks: number;
+  teamCompletedTasks: number;
+  team: TeamMemberDto[];
+}
+
+export type DashboardDto =
+  | CeoDashboardDto
+  | ManagerDashboardDto
+  | TeamLeadDashboardDto
+  | EmployeeDashboardDto;
+
+export type LeadSource = 'WEBSITE' | 'REFERRAL' | 'COLD_CALL' | 'SOCIAL' | 'EVENT' | 'OTHER';
+export type LeadStage =
+  | 'NEW'
+  | 'NOT_CONNECTED'
+  | 'CONTACTED'
+  | 'QUALIFIED'
+  | 'PROPOSAL'
+  | 'NDA_SLA'
+  | 'FRD'
+  | 'SOW'
+  | 'ON_HOLD'
+  | 'WON'
+  | 'LOST';
+
+/** Pipeline order for filters and boards. */
+export const LEAD_STAGE_ORDER: LeadStage[] = [
+  'NEW',
+  'NOT_CONNECTED',
+  'CONTACTED',
+  'QUALIFIED',
+  'PROPOSAL',
+  'NDA_SLA',
+  'FRD',
+  'SOW',
+  'ON_HOLD',
+  'WON',
+  'LOST',
+];
+
+export type FollowUpType = 'CALL' | 'SMS' | 'EMAIL' | 'WHATSAPP' | 'MEETING' | 'OTHER';
+export type FollowUpStatus = 'PENDING' | 'COMPLETED' | 'CANCELLED';
+
+export interface FollowUpDto {
+  id: string;
+  type: FollowUpType;
+  scheduledAt: string;
+  note: string | null;
+  status: FollowUpStatus;
+  completedAt: string | null;
+  assignee: { id: string; name: string } | null;
+  createdByName: string | null;
+}
+
+export type ActivityType = 'CALL' | 'MEETING' | 'EMAIL' | 'WHATSAPP' | 'NOTE' | 'OTHER' | 'SYSTEM';
+
+export interface LeadActivityDto {
+  id: string;
+  type: ActivityType;
+  /** Per type: call status / meeting status / message status. */
+  status: string | null;
+  /** CALL only. */
+  outcome: string | null;
+  durationMins: number | null;
+  note: string | null;
+  userName: string;
+  attachmentName: string | null;
+  attachmentUrl: string | null;
+  /** When the touchpoint actually happened. */
+  occurredAt: string;
+  createdAt: string;
+}
+
+/**
+ * The latest thing someone wrote on a lead — the most recent non-SYSTEM
+ * activity note, falling back to the lead's own notes field.
+ */
+export interface LeadNoteDto {
+  text: string;
+  /** Null when it comes from the lead's notes field rather than an activity. */
+  userName: string | null;
+  at: string;
+}
+
+/** Buckets for the "Activity" filter on the pipeline list. */
+export type LeadActivityFilter = '' | 'today' | 'week' | 'month' | 'stale' | 'none';
+
+/** A manager-added pipeline value — the only kind that can be renamed or removed. */
+export interface LeadOptionItemDto {
+  id: string;
+  kind: 'SOURCE' | 'STAGE';
+  value: string;
+}
+
+/** Merged pipeline vocabulary: built-in keys plus manager-added custom values. */
+export interface LeadOptionsDto {
+  sources: string[];
+  stages: string[];
+  /**
+   * Just the custom entries, with ids. Built-in values have no row behind them,
+   * so they never appear here — which is exactly why they cannot be edited.
+   */
+  custom: LeadOptionItemDto[];
+}
+
+export interface LeadDto {
+  id: string;
+  code: string | null;
+  name: string;
+  company: string | null;
+  dealTitle: string | null;
+  email: string | null;
+  phone: string | null;
+  // Built-in keys (LeadSource/LeadStage) or manager-added custom values.
+  source: string;
+  stage: string;
+  priority: Priority;
+  value: number;
+  requirements: string | null;
+  lostReason: string | null;
+  notes: string | null;
+  attachmentName: string | null;
+  attachmentUrl: string | null;
+  followUps: FollowUpDto[];
+  nextFollowUp: string | null;
+  lastContactedAt: string | null;
+  departmentId: string;
+  departmentName: string;
+  assignee: { id: string; name: string } | null;
+  activities: LeadActivityDto[];
+  /** Newest note on the lead, for at-a-glance context in the listing. */
+  lastNote: LeadNoteDto | null;
+  /** When the lead was last touched (activity or follow-up completion). */
+  lastActivityAt: string | null;
+  createdAt: string;
+}
+
+// ---- Workday timer ----
+
+export type WorkdayStatus = 'WORKING' | 'PAUSED' | 'ENDED';
+
+export interface WorkdayDto {
+  id: string;
+  date: string; // YYYY-MM-DD
+  status: WorkdayStatus;
+  startedAt: string;
+  /** Set while the timer is running; null while paused/ended. */
+  lastStartedAt: string | null;
+  /** Accumulated seconds from completed run segments (server-authoritative). */
+  workedSeconds: number;
+  endedAt: string | null;
+  targetHours: number;
+}
+
+/** One end-of-day report row: employees book onto their tasks (taskId),
+ * managers book directly onto projects (projectId). */
+export interface WorkdayAllocationInput {
+  taskId?: string;
+  projectId?: string;
+  hours: number;
+  description?: string;
+}
+
+/** What a person booked their time against on a given day. */
+export interface WorkdayLogDto {
+  id: string;
+  hours: number;
+  description: string | null;
+  taskTitle: string | null;
+  projectName: string | null;
+}
+
+/** One past day in a person's own work history. */
+export interface WorkdayHistoryEntryDto {
+  id: string;
+  date: string; // YYYY-MM-DD
+  status: WorkdayStatus;
+  startedAt: string;
+  endedAt: string | null;
+  workedSeconds: number;
+  targetHours: number;
+  logs: WorkdayLogDto[];
+  /** The end-of-day comment, when one was filed. */
+  summary: string | null;
+  /** Lead touchpoints that day — a sales day's whole content. */
+  leads: { count: number; items: TimesheetLeadActivityDto[] };
+}
+
+/** `/api/workday/mine` — a page of days plus totals for the whole range. */
+export interface WorkdayHistoryDto extends Paginated<WorkdayHistoryEntryDto> {
+  totals: { daysWorked: number; workedSeconds: number };
+}
+
+/** `/api/workday/member/:id` — one person's history, for their supervisor. */
+export interface WorkdayMemberHistoryDto extends WorkdayHistoryDto {
+  user: { id: string; name: string; title: string | null; departmentName: string | null };
+}
+
+/** One row of the working-hours report (per employee over a date range). */
+export interface WorkReportItemDto {
+  user: { id: string; name: string; title: string | null; departmentName: string | null };
+  daysWorked: number;
+  workedSeconds: number;
+}
+
+/** Status tally across EVERY visible member, independent of the page shown. */
+export interface TeamWorkdayCounts {
+  working: number;
+  paused: number;
+  ended: number;
+  notStarted: number;
+}
+
+/** `/api/workday/team` — a page of rows plus the whole-set tally. */
+export interface TeamWorkdayResponse extends Paginated<TeamWorkdayItemDto> {
+  counts: TeamWorkdayCounts;
+}
+
+/** One row of the CEO/manager team-attendance view. */
+export interface TeamWorkdayItemDto {
+  user: { id: string; name: string; title: string | null; departmentName: string | null };
+  /** Null when the member hasn't started their day yet. */
+  workday: WorkdayDto | null;
+}
+
+/** One hit from the global search. The portal turns `type` + `id` into a route. */
+export interface SearchResultDto {
+  type: 'project' | 'task' | 'person' | 'lead';
+  id: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface ApiErrorBody {
+  error: {
+    message: string;
+    code?: string;
+    details?: unknown;
+  };
+}
+
+export interface Paginated<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
+export type PasswordRequestStatus = 'OPEN' | 'RESOLVED' | 'DISMISSED';
+
+/**
+ * A forgotten-password request awaiting someone up the chain. Deliberately
+ * carries nothing secret: no token, no hash, no hint — only who is locked out.
+ */
+export interface PasswordResetRequestDto {
+  id: string;
+  status: PasswordRequestStatus;
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    role: Role;
+    title: string | null;
+    avatarUrl: string | null;
+    department: DepartmentRef | null;
+  };
+  resolvedBy: { id: string; name: string } | null;
+}
+
+/** One person's share of the hours booked against a project or a task. */
+export interface TimeContributorDto {
+  id: string;
+  name: string;
+  title: string | null;
+  avatarUrl: string | null;
+  hours: number;
+  entries: number;
+}
+
+/** Hours booked against one task — or against the project with no task. */
+export interface ProjectTimeTaskDto {
+  /** null when the work was logged on the project without naming a task. */
+  task: {
+    id: string;
+    title: string;
+    status: string;
+    allocatedHours: number;
+  } | null;
+  hours: number;
+  entries: number;
+  contributors: TimeContributorDto[];
+}
+
+export interface ProjectTimeEntryDto {
+  id: string;
+  date: string;
+  hours: number;
+  description: string | null;
+  user: { id: string; name: string; avatarUrl: string | null };
+  task: { id: string; title: string } | null;
+}
+
+/**
+ * The hours already spent on a project, broken down by person and by task.
+ *
+ * `loggedHours` is the sum of the time logs behind the breakdown, while
+ * `recordedHours` is the project's running counter shown in the header. They
+ * agree for work booked through the workday timer; a gap means hours were set
+ * on the project directly, so the UI says so rather than quietly showing less.
+ */
+export interface ProjectTimeDto {
+  recordedHours: number;
+  loggedHours: number;
+  totalHours: number;
+  entryCount: number;
+  firstDate: string | null;
+  lastDate: string | null;
+  byPerson: TimeContributorDto[];
+  byTask: ProjectTimeTaskDto[];
+  entries: Paginated<ProjectTimeEntryDto>;
+}
+
+/** One column of a timesheet: a project, or the catch-all for untagged work. */
+export interface TimesheetColumnDto {
+  /** Project id, or 'MISC' for hours booked without a project. */
+  id: string;
+  name: string;
+  hours: number;
+}
+
+/**
+ * What a day looked like. Distinguishes "booked nothing" from "was not here
+ * at all" — the timer says which, and guessing between them would be wrong.
+ */
+export type TimesheetDayStatus = 'WORKED' | 'NO_REPORT' | 'ABSENT' | 'WEEKEND';
+
+/** One touchpoint on a lead: what was done, to whom, and how it went. */
+export interface TimesheetLeadActivityDto {
+  id: string;
+  leadId: string;
+  leadName: string;
+  company: string | null;
+  stage: string;
+  type: string;
+  status: string | null;
+  outcome: string | null;
+  durationMins: number | null;
+  note: string | null;
+  at: string;
+}
+
+export interface TimesheetRowDto {
+  date: string;
+  status: TimesheetDayStatus;
+  /** Hours per column id; columns with nothing that day are absent. */
+  hours: Record<string, number>;
+  total: number;
+  /** Seconds the timer actually ran, for the worked-vs-booked comparison. */
+  workedSeconds: number;
+  /** The end-of-day comment, when one was filed. */
+  note: string | null;
+  /**
+   * Lead work done that day. Sales days are spent on leads rather than on
+   * bookable project hours, so a grid of project columns alone would show
+   * them as empty.
+   */
+  leads: {
+    /** Distinct leads touched — five calls to one lead count once. */
+    count: number;
+    items: TimesheetLeadActivityDto[];
+  };
+}
+
+/** Day-wise timesheet: every date in the range × the projects worked on. */
+export interface TimesheetDto {
+  user: {
+    id: string;
+    name: string;
+    title: string | null;
+    departmentName: string | null;
+  };
+  from: string;
+  to: string;
+  columns: TimesheetColumnDto[];
+  rows: TimesheetRowDto[];
+  daysWorked: number;
+  totalHours: number;
+  leadActivities: number;
+  leadsTouched: number;
+}

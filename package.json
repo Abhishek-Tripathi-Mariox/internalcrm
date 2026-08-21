@@ -1,0 +1,27 @@
+{
+  "name": "mariox",
+  "private": true,
+  "version": "0.1.0",
+  "description": "MarioX enterprise management platform - CEO, Manager and Employee portals with a shared backend API",
+  "workspaces": [
+    "apps/*",
+    "backend/*",
+    "shared/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,ceo,manager,employee -c blue,magenta,green,yellow \"npm:dev:api\" \"npm:dev:ceo\" \"npm:dev:manager\" \"npm:dev:employee\"",
+    "dev:api": "npm run dev --workspace @mariox/api",
+    "dev:ceo": "npm run dev --workspace @mariox/ceo-portal",
+    "dev:manager": "npm run dev --workspace @mariox/manager-portal",
+    "dev:employee": "npm run dev --workspace @mariox/employee-portal",
+    "db:push": "npm run db:push --workspace @mariox/api",
+    "db:seed": "npm run db:seed --workspace @mariox/api",
+    "db:setup": "npm run db:push && npm run db:seed",
+    "test": "npm run test --workspace @mariox/api",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}
