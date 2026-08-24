@@ -5,11 +5,13 @@ import { config } from './config';
 import { errorHandler, notFoundHandler } from './lib/errors';
 import { auditLogsRouter } from './routes/auditLogs';
 import { authRouter } from './routes/auth';
+import { broadcastsRouter } from './routes/broadcasts';
 import { dashboardRouter } from './routes/dashboard';
 import { departmentsRouter } from './routes/departments';
 import { employeesRouter } from './routes/employees';
 import { leadsRouter } from './routes/leads';
 import { myRouter } from './routes/my';
+import { notificationsRouter } from './routes/notifications';
 import { passwordRequestsRouter } from './routes/passwordRequests';
 import { projectsRouter } from './routes/projects';
 import { searchRouter } from './routes/search';
@@ -38,10 +40,12 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.use('/api/auth', authRouter);
+app.use('/api/broadcasts', broadcastsRouter);
 app.use('/api/dashboard', dashboardRouter);
 app.use('/api/departments', departmentsRouter);
 app.use('/api/employees', employeesRouter);
 app.use('/api/my', myRouter);
+app.use('/api/notifications', notificationsRouter);
 app.use('/api/password-requests', passwordRequestsRouter);
 app.use('/api/projects', projectsRouter);
 app.use('/api/tasks', tasksRouter);

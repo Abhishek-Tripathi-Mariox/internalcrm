@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { ManagerDashboardDto } from '@mariox/types';
 import {
   ApiError,
+  DashboardInsights,
   ErrorState,
   LoadingBlock,
   PageHeader,
@@ -61,6 +62,10 @@ export function Dashboard() {
         <StatCard label="Pending tasks" value={data.pendingTasks} icon="tasks" tint="warm" />
         <StatCard label="Completed tasks" value={data.completedTasks} icon="check" />
       </div>
+
+      {/* Same panels the CEO gets, scoped to this department — including the
+          sales pipeline, which only appears when the department has leads. */}
+      <DashboardInsights data={data} />
 
       <div className="section-head">
         <h2>Your team</h2>

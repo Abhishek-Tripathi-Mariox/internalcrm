@@ -11,10 +11,12 @@ export { Icon, type IconName } from './icons';
 export { isSalesDepartment } from '../../utils/src/index';
 export { useTaskOptions } from './taskOptions';
 export { AppShell, type NavChild, type NavEntry } from './components/AppShell';
+export { DashboardInsights } from './components/DashboardInsights';
 export { AttachmentField } from './components/AttachmentField';
 export { Avatar } from './components/Avatar';
 export { ConfirmDialog } from './components/ConfirmDialog';
 export { Drawer } from './components/Drawer';
+export { MemberDetailDrawer } from './components/MemberDetailDrawer';
 export { PageHeader } from './components/PageHeader';
 export { Pagination, usePagination } from './components/Pagination';
 export { StatCard } from './components/StatCard';
@@ -37,6 +39,7 @@ export {
   TaskStatusChip,
   UserStatusChip,
 } from './components/chips';
+export { AnnouncementsPage } from './pages/AnnouncementsPage';
 export { AuditLogsPage } from './pages/AuditLogsPage';
 export { FollowUpsPage } from './pages/FollowUpsPage';
 export { LoginPage } from './pages/LoginPage';

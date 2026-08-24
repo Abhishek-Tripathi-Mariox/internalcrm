@@ -4,6 +4,7 @@ import {
   AuditLogsPage,
   FollowUpsPage,
   LoginPage,
+  AnnouncementsPage,
   PlaceholderPage,
   ProfilePage,
   ProjectDetailsPage,
@@ -37,6 +38,7 @@ const NAV: NavEntry[] = [
   { to: '/ceo/tasks', label: 'Tasks', icon: 'tasks' },
   { to: '/ceo/employees', label: 'Teams', icon: 'users' },
   { to: '/ceo/reports', label: 'Reports', icon: 'chart' },
+  { to: '/ceo/announcements', label: 'Announcements', icon: 'bell' },
   { to: '/ceo/audit-logs', label: 'Audit Logs', icon: 'shield' },
   { to: '/ceo/profile', label: 'My Profile', icon: 'user' },
   { to: '/ceo/settings', label: 'Settings', icon: 'settings' },
@@ -93,6 +95,7 @@ export function App() {
 
         <Route path="audit-logs" element={<AuditLogsPage />} />
 
+        <Route path="announcements" element={<AnnouncementsPage />} />
         <Route path="profile" element={<ProfilePage />} />
 
         <Route

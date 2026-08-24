@@ -79,6 +79,10 @@ model User {
   timeLogs                TimeLog[]
   followUpsAssigned       FollowUp[]              @relation("FollowUpAssignee")
   auditLogs               AuditLog[]
+  broadcastsSent          Broadcast[]             @relation("BroadcastAuthor")
+  broadcastsReceived      BroadcastRecipient[]    @relation("BroadcastRecipient")
+  notifications           Notification[]          @relation("NotificationRecipient")
+  notificationsCaused     Notification[]          @relation("NotificationActor")
   passwordRequests        PasswordResetRequest[]  @relation("PasswordRequestSubject")
   passwordRequestsHandled PasswordResetRequest[]  @relation("PasswordRequestHandler")
 
@@ -482,4 +486,86 @@ model TeamMembership {
 
   @@unique([memberId, leadId])
   @@index([leadId])
+}
+
+/**
+ * Something that happened to you and that you would otherwise only find by
+ * refreshing a page: work assigned, scope changed, a decision made.
+ * Only *events* are stored. Standing conditions — a follow-up that is due, a
+ * deadline three days out — are derived at read time instead: a stored row for
+ * those would need a scheduler to create it and another to retract it once the
+ * condition clears, and would go stale the moment somebody moved the date.
+ */
+model Notification {
+  id         String    @id @default(cuid())
+  userId     String // who receives it
+  actorId    String? // who caused it; null for system events
+  kind       String // TASK_ASSIGNED | TASK_MOVED | CR_RAISED | PROJECT_ASSIGNED
+  title      String
+  body       String?
+  /**
+   * Portal-relative path, e.g. "/tasks?task=abc". The portal adds its base.
+   */
+  link       String?
+  entityType String?
+  entityId   String?
+  readAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  user  User  @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  actor User? @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+/**
+ * A message from the CEO that stops what everyone is doing until they say
+ * they have read it. Unlike a notification, it is not something you can scroll
+ * past — the portal blurs behind it until it is acknowledged.
+ */
+model Broadcast {
+  id            String    @id @default(cuid())
+  title         String
+  body          String
+  severity      String    @default("INFO") // INFO | WARNING | CRITICAL
+  createdById   String
+  createdAt     DateTime  @default(now())
+  /**
+   * Stops blocking after this, if set. The record and its acks remain.
+   */
+  expiresAt     DateTime?
+  /**
+   * Cancelled early — stops blocking, stays in the listing.
+   */
+  closedAt      DateTime?
+  /**
+   * How the audience was chosen, kept for the listing.
+   */
+  audienceKind  String // EVERYONE | ROLE | DEPARTMENT | PEOPLE
+  audienceLabel String // "Everyone", "All managers", "Technology", "3 people"
+
+  createdBy  User                 @relation("BroadcastAuthor", fields: [createdById], references: [id], onDelete: Cascade)
+  recipients BroadcastRecipient[]
+
+  @@index([createdAt])
+}
+
+/**
+ * One person's copy. Recipients are resolved when the broadcast is sent, not
+ * looked up live: somebody who joins tomorrow should not be stopped by
+ * yesterday's "office closed at 5pm", and the acknowledgement list has to mean
+ * a fixed set of people to be worth reading.
+ */
+model BroadcastRecipient {
+  id             String    @id @default(cuid())
+  broadcastId    String
+  userId         String
+  acknowledgedAt DateTime?
+
+  broadcast Broadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  user      User      @relation("BroadcastRecipient", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([broadcastId, userId])
+  @@index([userId, acknowledgedAt])
 }

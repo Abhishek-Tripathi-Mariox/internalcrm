@@ -4,6 +4,7 @@ import { roleLabel } from '../../../utils/src/index';
 import { useAuth, usePortal } from '../auth';
 import { Icon, type IconName } from '../icons';
 import { Avatar } from './Avatar';
+import { BroadcastOverlay } from './BroadcastOverlay';
 import { FollowUpReminders } from './FollowUpReminders';
 import { GlobalSearch } from './GlobalSearch';
 import { NotificationBell } from './NotificationBell';
@@ -88,6 +89,8 @@ export function AppShell({ nav }: { nav: NavEntry[] }) {
   return (
     <div className="app-shell">
       <FollowUpReminders />
+      {/* Sits above everything, including drawers — it is meant to stop work. */}
+      <BroadcastOverlay />
       {sidebarOpen && (
         <div className="sidebar-overlay visible" onClick={() => setSidebarOpen(false)} />
       )}

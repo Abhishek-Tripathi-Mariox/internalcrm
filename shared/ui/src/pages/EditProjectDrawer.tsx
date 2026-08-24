@@ -5,7 +5,7 @@ import { useAuth } from '../auth';
 import { Drawer } from '../components/Drawer';
 import { useToast } from '../components/Toast';
 import { Icon } from '../icons';
-import { memberOptionLabel } from '../components/memberOption';
+import { groupByLeadTeam, memberOptionLabel } from '../components/memberOption';
 
 interface TeamRow {
   key: number;
@@ -219,17 +219,14 @@ export function EditProjectDrawer({
   };
 
   /**
-   * Who may hold milestone hours. With a lead set, that is the lead plus the
-   * people reporting to them — assigning a lead is what brings their team.
+   * The whole department can hold milestone hours; a lead only sorts their own
+   * people to the top. Projects regularly borrow from another team, so
+   * filtering the rest out would block a real case.
    */
-  const allocatable = useMemo(() => {
-    if (!form.teamLeadId) return members;
-    return members.filter(
-      (m) =>
-        m.id === form.teamLeadId ||
-        m.teamLeads.some((t) => t.id === form.teamLeadId),
-    );
-  }, [members, form.teamLeadId]);
+  const memberGroups = useMemo(
+    () => groupByLeadTeam(members, form.teamLeadId),
+    [members, form.teamLeadId],
+  );
 
   const teamRows = (
     team: TeamRow[],
@@ -251,11 +248,23 @@ export function EditProjectDrawer({
             <option value="" disabled>
               Select member…
             </option>
-            {allocatable.map((u) => (
-              <option key={u.id} value={u.id}>
-                {memberOptionLabel(u, form.teamLeadId)}
-              </option>
-            ))}
+            {memberGroups.map((g) =>
+              g.label ? (
+                <optgroup key={g.label} label={g.label}>
+                  {g.members.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {memberOptionLabel(u, form.teamLeadId)}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : (
+                g.members.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {memberOptionLabel(u, form.teamLeadId)}
+                  </option>
+                ))
+              ),
+            )}
           </select>
           <input
             className="input"
@@ -394,7 +403,7 @@ export function EditProjectDrawer({
             </select>
             <span className="hint">
               {form.teamLeadId
-                ? 'Milestone hours can go to this lead and their team.'
+                ? 'Their team is listed first — anyone else in the department can still be allocated hours.'
                 : 'Anyone in the department can be allocated hours.'}
             </span>
           </div>

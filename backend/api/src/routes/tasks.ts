@@ -9,6 +9,7 @@ import { assertValidTaskVocabulary } from '../lib/taskVocabulary';
 import { authenticate, requireRole, resolveDepartmentScope } from '../middleware/auth';
 import { syncMilestoneStatus, syncProjectStatus, syncStatuses } from '../lib/statusSync';
 import { recordAudit } from '../services/audit';
+import { notify } from '../services/notify';
 
 // Task management for CEO (all departments) and managers (own department
 // only). Employees work through /api/my/tasks.
@@ -253,6 +254,14 @@ tasksRouter.post(
         departmentId,
         newValue: { assignee: dto.assignee.name },
       });
+      await notify(req, [dto.assignee.id], {
+        kind: 'TASK_ASSIGNED',
+        title: 'A task was assigned to you',
+        body: dto.title,
+        link: `/tasks?task=${created.id}`,
+        entityType: 'Task',
+        entityId: created.id,
+      });
     }
     res.status(201).json({ item: dto });
   }),
@@ -375,6 +384,28 @@ tasksRouter.patch(
         departmentId: task.departmentId,
         oldValue: { assignee: oldDto.assignee?.name ?? null },
         newValue: { assignee: newDto.assignee?.name ?? null },
+      });
+      if (newDto.assignee) {
+        await notify(req, [newDto.assignee.id], {
+          kind: 'TASK_ASSIGNED',
+          title: 'A task was assigned to you',
+          body: newDto.title,
+          link: `/tasks?task=${task.id}`,
+          entityType: 'Task',
+          entityId: task.id,
+        });
+      }
+    }
+    // Someone else moving your task is worth knowing; moving it yourself is not
+    // — notify() drops the actor from the recipients.
+    if (!assigneeChanged && oldDto.status !== newDto.status && newDto.assignee) {
+      await notify(req, [newDto.assignee.id], {
+        kind: 'TASK_MOVED',
+        title: `Your task moved to ${newDto.status}`,
+        body: newDto.title,
+        link: `/tasks?task=${task.id}`,
+        entityType: 'Task',
+        entityId: task.id,
       });
     }
     res.json({ item: newDto });

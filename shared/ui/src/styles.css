@@ -3797,3 +3797,287 @@ table.table {
   font-size: 11.5px;
   color: var(--ink-3);
 }
+
+/* ---------- CEO dashboard: projects needing attention ---------- */
+
+.risk-row {
+  display: block;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.risk-row:hover {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-soft, 0 1px 3px rgb(0 0 0 / 8%));
+}
+
+/* Hours and time on the same scale, stacked — the gap between the two bars is
+   the whole point, so they must line up exactly. */
+.risk-bars {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 7px;
+}
+
+.risk-bars .rb-label {
+  flex: none;
+  width: 42px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.risk-bars .progress {
+  flex: 1;
+}
+
+.risk-bars .rb-num {
+  flex: none;
+  width: 40px;
+  text-align: right;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+
+/* ---------- CEO dashboard: needs-attention strip ---------- */
+
+.attention-card {
+  margin-bottom: var(--space-4);
+}
+
+.attention-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.attn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg-2);
+  color: var(--ink-3);
+  text-decoration: none;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.attn:hover {
+  border-color: var(--accent);
+}
+
+/* A count of zero stays quiet; anything above it earns the colour. */
+.attn.hot {
+  background: color-mix(in srgb, var(--bad) 7%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 30%, transparent);
+  color: var(--ink-2);
+}
+
+.attn.hot .attn-n {
+  color: var(--bad);
+}
+
+.attn-n {
+  font-size: 19px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--ink-2);
+}
+
+.attn-l {
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* ---------- Notification feed ---------- */
+
+.notif-item.clickable {
+  cursor: pointer;
+}
+
+.notif-item.clickable:hover {
+  background: var(--bg-2);
+}
+
+/* Unread events only. A live alert has no read state to show. */
+.notif-item.unread {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+
+.notif-item.unread .notif-title {
+  font-weight: 600;
+}
+
+.notif-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--bg-2);
+  color: var(--ink-3);
+}
+
+/* The kinds that mean "act now" carry their own colour. */
+.notif-icon.k-password_request {
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  color: var(--bad);
+}
+
+.notif-icon.k-deadline_near,
+.notif-icon.k-follow_up_due {
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+  color: #8a5a12;
+}
+
+.notif-icon.k-task_assigned,
+.notif-icon.k-project_assigned,
+.notif-icon.k-cr_raised {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+/* ---------- Company announcement (blocking) ---------- */
+
+.bc-overlay {
+  position: fixed;
+  inset: 0;
+  /* Above drawers and the search panel: this one is meant to stop work. */
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--gutter);
+  background: color-mix(in srgb, var(--ink-1) 45%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: modal-in 0.2s ease;
+}
+
+.bc-card {
+  width: min(520px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 4px solid var(--accent);
+  border-radius: var(--radius-drawer);
+  box-shadow: var(--shadow-float);
+  padding: 26px 26px 20px;
+  text-align: center;
+}
+
+.bc-card.sev-warning {
+  border-top-color: var(--warn);
+}
+
+.bc-card.sev-critical {
+  border-top-color: var(--bad);
+}
+
+.bc-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  margin-bottom: 14px;
+}
+
+.bc-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.bc-card.sev-warning .bc-icon {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: #8a5a12;
+}
+
+.bc-card.sev-critical .bc-icon {
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  color: var(--bad);
+}
+
+.bc-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.bc-count {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.bc-card h2 {
+  margin: 0 0 10px;
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.bc-body {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  text-align: left;
+}
+
+.bc-from {
+  margin-bottom: 18px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.bc-note {
+  display: block;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+/* Label/value pairs in a read-only detail view. */
+.kv-grid {
+  display: grid;
+  grid-template-columns: 120px 1fr;
+  gap: 8px 14px;
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.kv-grid dt {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.kv-grid dd {
+  margin: 0;
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}

@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import { Router } from 'express';
 import { z } from 'zod';
 import { toUserDto } from '../lib/dto';
+import { buildMemberOverview } from '../lib/memberOverview';
 import { asyncHandler, forbidden, notFound, parseBody, validationError } from '../lib/errors';
 import { pageArgs, pageResponse, readPageParams, searchFilter } from '../lib/pagination';
 import { prisma } from '../lib/prisma';
@@ -144,6 +145,27 @@ employeesRouter.get(
       throw forbidden('You can only access members of your own department.');
     }
     res.json({ item: toUserDto(target) });
+  }),
+);
+
+/**
+ * What a person is doing right now, for the read-only view behind a name in a
+ * listing. Everything here is already visible to a manager somewhere else —
+ * this only saves them opening four screens to assemble it.
+ */
+employeesRouter.get(
+  '/:id/overview',
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const target = await prisma.user.findUnique({
+      where: { id: req.params.id },
+      include: userInclude,
+    });
+    if (!target || target.role === 'SUPER_ADMIN') throw notFound('User not found.');
+    if (actor.role === 'MANAGER' && target.departmentId !== actor.departmentId) {
+      throw forbidden('You can only access members of your own department.');
+    }
+    res.json({ item: await buildMemberOverview(target) });
   }),
 );
 

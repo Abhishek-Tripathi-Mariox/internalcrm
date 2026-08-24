@@ -16,6 +16,7 @@ import { KanbanBoard } from "../components/KanbanBoard";
 import { useToast } from "../components/Toast";
 import { useAuth } from "../auth";
 import { Avatar } from "../components/Avatar";
+import { MemberDetailDrawer } from "../components/MemberDetailDrawer";
 import { MemberTimesheetDrawer } from "../components/MemberTimesheetDrawer";
 import {
   PasswordResetDrawer,
@@ -56,6 +57,7 @@ export function MyTeamPage() {
   const [selected, setSelected] = useState("");
   const [resetting, setResetting] = useState<ResetTarget | null>(null);
   const [sheetFor, setSheetFor] = useState<{ id: string; name: string } | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const [view, setView] = useState<"board" | "list" | "bugs">("board");
   const {
     options: taskOptions,
@@ -279,6 +281,15 @@ export function MyTeamPage() {
                       <button
                         type="button"
                         className="icon-btn"
+                        onClick={() => setViewing(m.id)}
+                        aria-label={`View ${m.name}`}
+                        title="View details"
+                      >
+                        <Icon name="eye" size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
                         onClick={() => setSheetFor({ id: m.id, name: m.name })}
                         aria-label={`Day-wise record for ${m.name}`}
                         title="Day-wise record"
@@ -498,6 +509,13 @@ export function MyTeamPage() {
         }}
         onSaved={load}
         options={taskOptions}
+      />
+
+      {/* A lead can look, but not edit — that stays with the manager. */}
+      <MemberDetailDrawer
+        memberId={viewing}
+        source="team"
+        onClose={() => setViewing(null)}
       />
 
       <MemberTimesheetDrawer member={sheetFor} onClose={() => setSheetFor(null)} />

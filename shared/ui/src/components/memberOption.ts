@@ -14,3 +14,28 @@ export function memberOptionLabel(user: UserDto, projectLeadId?: string): string
   const label = `${user.name} — ${designation}`;
   return user.id === projectLeadId ? `${label} · project lead` : label;
 }
+
+export interface MemberGroup {
+  /** Empty when there is nothing to separate — render a flat list then. */
+  label: string;
+  members: UserDto[];
+}
+
+/**
+ * Splits the department into the project lead's own people and everyone else,
+ * so the lead's team reads first without anyone being removed from the list.
+ * A project regularly borrows someone from another team, so filtering the
+ * others out would block a real case.
+ */
+export function groupByLeadTeam(
+  members: UserDto[],
+  teamLeadId: string | undefined,
+): MemberGroup[] {
+  if (!teamLeadId) return [{ label: '', members }];
+  const onTeam = (m: UserDto) =>
+    m.id === teamLeadId || m.teamLeads.some((t) => t.id === teamLeadId);
+  return [
+    { label: "Lead's team", members: members.filter(onTeam) },
+    { label: 'Others in the department', members: members.filter((m) => !onTeam(m)) },
+  ].filter((g) => g.members.length > 0);
+}

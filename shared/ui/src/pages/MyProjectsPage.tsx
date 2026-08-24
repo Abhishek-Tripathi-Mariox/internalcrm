@@ -420,14 +420,18 @@ export function MyProjectsPage() {
               </div>
             ))}
 
-            {detail.documents.length > 0 && (
-              <>
-                <div className="divider" />
-                <h3 className="drawer-section-title">
-                  <Icon name="file" size={16} /> Documents (
-                  {detail.documents.length})
-                </h3>
-                {detail.documents.map((d) => (
+            <div className="divider" />
+            <h3 className="drawer-section-title">
+              <Icon name="file" size={16} /> Documents ({detail.documents.length}
+              )
+            </h3>
+            {detail.documents.length === 0 ? (
+              <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                Nothing uploaded to this project yet. Anything your manager
+                attaches here shows up for the whole team.
+              </p>
+            ) : (
+              detail.documents.map((d) => (
                   <div key={d.id} className="list-row">
                     <Icon name="file" size={16} />
                     <div style={{ flex: 1, minWidth: 0 }}>
@@ -462,8 +466,7 @@ export function MyProjectsPage() {
                       </a>
                     </span>
                   </div>
-                ))}
-              </>
+                ))
             )}
 
             {detail.changeRequests.length > 0 && (
@@ -483,7 +486,46 @@ export function MyProjectsPage() {
                         +{cr.additionalHours}h
                         {cr.milestoneName && ` · ${cr.milestoneName}`}
                       </div>
+                      {cr.description && (
+                        <div
+                          className="muted"
+                          style={{ fontSize: 12.5, marginTop: 4, lineHeight: 1.5 }}
+                        >
+                          {cr.description}
+                        </div>
+                      )}
                     </div>
+                    {cr.attachmentName && cr.attachmentUrl && (
+                      <span className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={`Preview ${cr.attachmentName}`}
+                          aria-label={`Preview ${cr.attachmentName}`}
+                          onClick={() =>
+                            setPreviewDoc({
+                              id: cr.id,
+                              name: cr.attachmentName!,
+                              url: cr.attachmentUrl!,
+                              size: 0,
+                              uploadedBy: cr.requestedBy,
+                              createdAt: cr.createdAt,
+                            })
+                          }
+                        >
+                          <Icon name="eye" size={16} />
+                        </button>
+                        <a
+                          className="icon-btn"
+                          href={cr.attachmentUrl}
+                          download={cr.attachmentName}
+                          title={`Download ${cr.attachmentName}`}
+                          aria-label={`Download ${cr.attachmentName}`}
+                        >
+                          <Icon name="download" size={16} />
+                        </a>
+                      </span>
+                    )}
                   </div>
                 ))}
               </>

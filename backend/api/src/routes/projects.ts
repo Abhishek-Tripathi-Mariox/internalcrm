@@ -7,6 +7,7 @@ import { projectInclude, toProjectDto } from '../lib/projectDto';
 import { authenticate, requireRole, resolveDepartmentScope } from '../middleware/auth';
 import { syncProjectStatus } from '../lib/statusSync';
 import { recordAudit } from '../services/audit';
+import { notify } from '../services/notify';
 
 // Project management for CEO (all departments) and managers (own department
 // only; a foreign departmentId anywhere in the request returns 403).
@@ -646,6 +647,26 @@ projectsRouter.post(
       where: { id: project.id },
       include: projectInclude,
     });
+
+    // Scope changing under them is the thing people most need telling about:
+    // whoever runs the project, plus everyone working on it.
+    const workers = await prisma.projectAssignment.findMany({
+      where: { projectId: project.id },
+      select: { userId: true },
+    });
+    await notify(
+      req,
+      [full.managerId, full.teamLeadId, ...workers.map((w) => w.userId)],
+      {
+        kind: 'CR_RAISED',
+        title: `Change request on ${full.name}`,
+        body: `${code} — ${created.title} (+${created.additionalHours}h)`,
+        link: `/projects/${project.id}`,
+        entityType: 'ChangeRequest',
+        entityId: created.id,
+      },
+    );
+
     res.status(201).json({ item: toProjectDto(full) });
   }),
 );

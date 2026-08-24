@@ -43,6 +43,13 @@ async function visibleUserFilter(actor: AuthUser) {
  */
 const MAX_REPORTED_HOURS_PER_DAY = 24;
 
+/**
+ * The target a fresh workday starts on. Lives here, not in the browser: the
+ * dashboard used to print "Daily target 8h" from a client-side guess before
+ * any workday existed, which is a number the server never said.
+ */
+const DEFAULT_TARGET_HOURS = 8;
+
 function todayKey(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -94,7 +101,12 @@ workdayRouter.get(
   "/today",
   asyncHandler(async (req, res) => {
     const w = await todayWorkday(req.user!.id);
-    res.json({ item: w ? toDto(w) : null });
+    // The target travels even when no day has started, so the card never has
+    // to invent one.
+    res.json({
+      item: w ? toDto(w) : null,
+      defaultTargetHours: DEFAULT_TARGET_HOURS,
+    });
   }),
 );
 
@@ -272,6 +284,9 @@ workdayRouter.post(
         startedAt: now,
         lastStartedAt: now,
         workedSeconds: 0,
+        // Explicit rather than leaning on the column default, so the number the
+        // API reports and the one it stores are the same constant.
+        targetHours: DEFAULT_TARGET_HOURS,
       },
     });
     res.status(201).json({ item: toDto(w) });

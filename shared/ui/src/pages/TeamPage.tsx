@@ -12,6 +12,7 @@ import { useAuth } from "../auth";
 import { Avatar } from "../components/Avatar";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Drawer } from "../components/Drawer";
+import { MemberDetailDrawer } from "../components/MemberDetailDrawer";
 import { MemberTimesheetDrawer } from "../components/MemberTimesheetDrawer";
 import {
   PasswordResetDrawer,
@@ -132,6 +133,7 @@ export function TeamPage({
   const [skillFilter, setSkillFilter] = useState("");
   const [joinedFilter, setJoinedFilter] = useState<"" | "30" | "90">("");
 
+  const [viewing, setViewing] = useState<string | null>(null);
   const [resetting, setResetting] = useState<ResetTarget | null>(null);
   const [sheetFor, setSheetFor] = useState<{ id: string; name: string } | null>(
     null,
@@ -804,9 +806,9 @@ export function TeamPage({
                       key={m.id}
                       className="clickable"
                       tabIndex={0}
-                      onClick={() => openEdit(m)}
+                      onClick={() => setViewing(m.id)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") openEdit(m);
+                        if (e.key === "Enter") setViewing(m.id);
                       }}
                     >
                       <td>
@@ -885,6 +887,15 @@ export function TeamPage({
                           className="row"
                           style={{ gap: 2, flexWrap: "nowrap" }}
                         >
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => setViewing(m.id)}
+                            aria-label={`View ${m.name}`}
+                            title="View details"
+                          >
+                            <Icon name="eye" size={17} />
+                          </button>
                           {/* Day-wise record: what this person booked, day
                               by day, against each project. */}
                           <button
@@ -1312,6 +1323,16 @@ export function TeamPage({
       </Drawer>
 
       {/* ---- Add / edit department (per reference) ---- */}
+      <MemberDetailDrawer
+        memberId={viewing}
+        onClose={() => setViewing(null)}
+        onEdit={(id) => {
+          const member = members?.find((x) => x.id === id);
+          setViewing(null);
+          if (member) openEdit(member);
+        }}
+      />
+
       <MemberTimesheetDrawer
         member={sheetFor}
         onClose={() => setSheetFor(null)}

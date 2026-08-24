@@ -86,7 +86,7 @@ export function App() {
             <PlaceholderPage
               title="Settings"
               icon="settings"
-              description="Personal settings such as notifications and password change arrive in a later phase."
+              description="Notification preferences and personal settings arrive in a later phase. Your password can be changed from Profile."
             />
           }
         />

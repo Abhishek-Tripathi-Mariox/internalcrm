@@ -54,6 +54,16 @@ function isOverdue(t: TaskDto): boolean {
 
 type DueRange = "" | "overdue" | "today" | "week" | "month";
 
+/** Matches the dashboard's definition, so the count and the list agree. */
+const STALE_DAYS = 14;
+
+function isStale(t: TaskDto): boolean {
+  return (
+    t.status !== "DONE" &&
+    Date.now() - new Date(t.updatedAt).getTime() > STALE_DAYS * 86400000
+  );
+}
+
 /** "Due within…" semantics; overdue is its own bucket. Week starts Monday. */
 function dueInRange(t: TaskDto, range: Exclude<DueRange, "">): boolean {
   if (range === "overdue") return isOverdue(t);
@@ -128,6 +138,9 @@ export function TasksPage() {
   const [dueFilter, setDueFilter] = useState<DueRange>("");
   const [myTasks, setMyTasks] = useState(false);
   const [unassigned, setUnassigned] = useState(false);
+  // Open work nobody has moved in a fortnight — what the dashboard's
+  // "Untouched 14d+" tile links to.
+  const [stale, setStale] = useState(false);
   const [addingBug, setAddingBug] = useState(false);
 
   const [drawer, setDrawer] = useState<{
@@ -177,6 +190,16 @@ export function TasksPage() {
   // Global search links here with ?task=<id>; open that record, then drop
   // the param so a refresh does not reopen it.
   const [searchParams, setSearchParams] = useSearchParams();
+
+  // Deep links from the dashboard land on the matching rows, not on the whole
+  // page. Read once: after that the filter chips are the source of truth.
+  useEffect(() => {
+    if (searchParams.get('due') === 'overdue') setDueFilter('overdue');
+    if (searchParams.get('unassigned') === '1') setUnassigned(true);
+    if (searchParams.get('stale') === '1') setStale(true);
+    if (searchParams.get('view') === 'bugs') setView('bugs');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     const id = searchParams.get("task");
     if (!id || !tasks) return;
@@ -242,6 +265,7 @@ export function TasksPage() {
       if (assigneeFilter && t.assignee?.id !== assigneeFilter) return false;
       if (priorityFilter && t.priority !== priorityFilter) return false;
       if (dueFilter && !dueInRange(t, dueFilter)) return false;
+      if (stale && !isStale(t)) return false;
       if (
         q &&
         !t.title.toLowerCase().includes(q) &&
@@ -262,6 +286,7 @@ export function TasksPage() {
     dueFilter,
     myTasks,
     unassigned,
+    stale,
     user?.id,
   ]);
 
@@ -709,6 +734,14 @@ export function TasksPage() {
         >
           <Icon name="inbox" size={15} /> Unassigned
         </button>
+        <button
+          type="button"
+          className={`btn${stale ? " btn-primary" : ""}`}
+          onClick={() => setStale((v) => !v)}
+          title={`Open tasks nobody has moved in ${STALE_DAYS} days`}
+        >
+          <Icon name="pause" size={15} /> Untouched {STALE_DAYS}d+
+        </button>
         {(search ||
           deptFilter ||
           statusFilter ||
@@ -717,7 +750,8 @@ export function TasksPage() {
           priorityFilter ||
           dueFilter ||
           myTasks ||
-          unassigned) && (
+          unassigned ||
+          stale) && (
           <button
             type="button"
             className="btn btn-ghost"
@@ -731,6 +765,7 @@ export function TasksPage() {
               setDueFilter("");
               setMyTasks(false);
               setUnassigned(false);
+              setStale(false);
             }}
           >
             Clear All

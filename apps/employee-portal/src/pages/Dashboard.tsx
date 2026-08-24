@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { EmployeeDashboardDto, TeamLeadDashboardDto } from '@mariox/types';
 import {
   ApiError,
+  DashboardInsights,
   Avatar,
   ErrorState,
   LoadingBlock,
@@ -69,6 +70,15 @@ export function Dashboard() {
         <StatCard label="Pending" value={data.pendingTasks} icon="bell" tint="warm" />
         <StatCard label="Completed" value={data.completedTasks} icon="check" />
       </div>
+
+      {/* The same panels every other role gets, narrowed to this person — or
+          to their team when they lead one. This portal has no project detail
+          route, so a risk row goes to the project list. */}
+      <DashboardInsights
+        data={data}
+        projectHref={() => '/employee/projects'}
+        hideTiles={data.kind === 'employee' ? ['unassignedTasks'] : []}
+      />
 
       {data.kind === 'teamlead' && (
         <>

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import type {
   FollowUpDto,
   FollowUpStatus,
@@ -157,6 +158,15 @@ export function FollowUpsPage() {
 
   // List | Calendar view
   const [view, setView] = useState<'list' | 'calendar'>('list');
+  // Deep link from the dashboard's "Overdue follow-ups" tile. A date range
+  // cannot express "pending and past due", so it is its own switch.
+  const [overdueOnly, setOverdueOnly] = useState(false);
+  const [searchParams] = useSearchParams();
+
+  useEffect(() => {
+    if (searchParams.get('overdue') === '1') setOverdueOnly(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [calMonth, setCalMonth] = useState(() => {
     const n = new Date();
     return new Date(n.getFullYear(), n.getMonth(), 1);
@@ -221,6 +231,9 @@ export function FollowUpsPage() {
   const rows = useMemo<Row[]>(() => {
     const q = fSearch.trim().toLowerCase();
     const filtered = allRows.filter(({ followUp, lead }) => {
+      if (overdueOnly && !(followUp.status === 'PENDING' && isOverdue(followUp))) {
+        return false;
+      }
       if (fType && followUp.type !== fType) return false;
       const owner = followUp.assignee ?? lead.assignee;
       if (fOwner && owner?.id !== fOwner) return false;
@@ -251,7 +264,7 @@ export function FollowUpsPage() {
         new Date(a.followUp.scheduledAt).getTime() - new Date(b.followUp.scheduledAt).getTime()
       );
     });
-  }, [allRows, fSearch, fOwner, fType, fDate, fFrom, fTo]);
+  }, [allRows, fSearch, fOwner, fType, fDate, fFrom, fTo, overdueOnly]);
 
   // Calendar data: owner/type filters apply; date filters don't (the grid IS
   // the date navigation). Grouped by day, sorted by time.
@@ -317,7 +330,7 @@ export function FollowUpsPage() {
   const listPage = usePagination(
     rows,
     10,
-    `${fSearch}|${fOwner}|${fType}|${fDate}|${fFrom}|${fTo}|${view}`,
+    `${fSearch}|${fOwner}|${fType}|${fDate}|${fFrom}|${fTo}|${view}|${overdueOnly}`,
   );
 
   const openLeads = useMemo(
@@ -554,7 +567,15 @@ export function FollowUpsPage() {
               />
             </>
           )}
-          {(fSearch || fOwner || fType || fDate) && (
+          <button
+            type="button"
+            className={`btn${overdueOnly ? ' btn-primary' : ''}`}
+            onClick={() => setOverdueOnly((v) => !v)}
+            title="Pending follow-ups already past their time"
+          >
+            <Icon name="warning" size={15} /> Overdue only
+          </button>
+          {(fSearch || fOwner || fType || fDate || overdueOnly) && (
             <button
               type="button"
               className="btn btn-ghost"
@@ -565,6 +586,7 @@ export function FollowUpsPage() {
                 setFDate('');
                 setFFrom('');
                 setFTo('');
+                setOverdueOnly(false);
               }}
             >
               Clear All

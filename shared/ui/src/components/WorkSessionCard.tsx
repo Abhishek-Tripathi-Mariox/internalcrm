@@ -82,6 +82,8 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
   const [workday, setWorkday] = useState<WorkdayDto | null | undefined>(
     undefined,
   );
+  // Comes from the server so the card never prints a target nobody set.
+  const [defaultTarget, setDefaultTarget] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
@@ -112,8 +114,13 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
 
   useEffect(() => {
     api
-      .get<{ item: WorkdayDto | null }>("/workday/today")
-      .then((r) => setWorkday(r.item))
+      .get<{ item: WorkdayDto | null; defaultTargetHours: number }>(
+        "/workday/today",
+      )
+      .then((r) => {
+        setWorkday(r.item);
+        setDefaultTarget(r.defaultTargetHours);
+      })
       .catch(() => setWorkday(null));
   }, []);
 
@@ -203,8 +210,8 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
 
   const worked = workday ? liveSeconds(workday) : 0;
   const workedHours = worked / 3600;
-  const target = workday?.targetHours ?? 8;
-  const pct = Math.min(100, Math.round((workedHours / target) * 100));
+  const target = workday?.targetHours ?? defaultTarget;
+  const pct = target ? Math.min(100, Math.round((workedHours / target) * 100)) : 0;
 
   const hasLeadWork = !!todayLeads && todayLeads.items.length > 0;
 
@@ -412,7 +419,7 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
         <div className="work-kpis">
           <div className="work-kpi">
             <div className="wk-label">Daily target</div>
-            <div className="wk-value">{target}h</div>
+            <div className="wk-value">{target === null ? '—' : `${target}h`}</div>
           </div>
           <div className="work-kpi">
             <div className="wk-label">Worked</div>
@@ -429,7 +436,7 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
           <div className="work-kpi">
             <div className="wk-label">Remaining</div>
             <div className="wk-value">
-              {fmtHM(Math.max(0, target * 3600 - worked))}
+              {target === null ? '—' : fmtHM(Math.max(0, target * 3600 - worked))}
             </div>
           </div>
         </div>

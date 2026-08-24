@@ -27,8 +27,12 @@ const DEFAULT_OPEN_STAGES = [
 ];
 const TERMINAL_STAGES = ['WON', 'LOST'];
 
-/** Built-in vocabulary merged with manager-added custom options. */
-async function getLeadOptions(): Promise<LeadOptionsDto> {
+/**
+ * Built-in vocabulary merged with manager-added custom options.
+ * Exported so the dashboard can order its pipeline by the same stage list the
+ * pipeline board uses — two orderings would drift apart.
+ */
+export async function getLeadOptions(): Promise<LeadOptionsDto> {
   const custom = await prisma.leadOption.findMany({ orderBy: { createdAt: 'asc' } });
   const customSources = custom.filter((o) => o.kind === 'SOURCE').map((o) => o.value);
   const customStages = custom.filter((o) => o.kind === 'STAGE').map((o) => o.value);

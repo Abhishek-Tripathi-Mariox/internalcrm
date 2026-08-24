@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { config } from '../config';
 import type { TeamMemberDto } from '../../../../shared/types/src/index';
 import { toUserDto } from '../lib/dto';
+import { buildMemberOverview, memberInclude } from '../lib/memberOverview';
 import {
   asyncHandler,
   forbidden,
@@ -21,6 +22,7 @@ import { assertValidTaskVocabulary } from '../lib/taskVocabulary';
 import { validateRefs } from './tasks';
 import { authenticate, teamScopeIds } from '../middleware/auth';
 import { recordAudit } from '../services/audit';
+import { notify } from '../services/notify';
 
 // Self-scoped routes: the subject is always the authenticated user, derived
 // from the session — never from a client-supplied user or employee id.
@@ -214,6 +216,28 @@ myRouter.get(
       completedTasks: done.find((d) => d.assigneeId === m.id)?._count._all ?? 0,
     }));
     res.json({ items });
+  }),
+);
+
+/**
+ * A team member's read-only overview, for a lead. Same answer the manager
+ * route gives — the only difference is who may ask, and that is settled here
+ * against the lead's own team rather than a department.
+ */
+myRouter.get(
+  '/team/:memberId/overview',
+  asyncHandler(async (req, res) => {
+    const user = req.user!;
+    if (user.role !== 'TEAM_LEAD') throw forbidden('Only team leads have a team.');
+    const scope = await teamScopeIds(user);
+    if (!scope.includes(req.params.memberId)) {
+      throw notFound('Member not found.');
+    }
+    const target = await prisma.user.findUniqueOrThrow({
+      where: { id: req.params.memberId },
+      include: memberInclude,
+    });
+    res.json({ item: await buildMemberOverview(target) });
   }),
 );
 
@@ -486,6 +510,14 @@ myRouter.post(
         departmentId: user.departmentId,
         newValue: { assignee: dto.assignee.name },
       });
+      await notify(req, [dto.assignee.id], {
+        kind: 'TASK_ASSIGNED',
+        title: 'A task was assigned to you',
+        body: dto.title,
+        link: `/tasks?task=${created.id}`,
+        entityType: 'Task',
+        entityId: created.id,
+      });
     }
     res.status(201).json({ item: dto });
   }),
@@ -625,7 +657,8 @@ myRouter.patch(
         dueDate: newDto.dueDate,
       },
     });
-    if ((task.assigneeId ?? null) !== (updated.assigneeId ?? null)) {
+    const reassigned = (task.assigneeId ?? null) !== (updated.assigneeId ?? null);
+    if (reassigned) {
       await recordAudit(req, {
         action: updated.assigneeId ? 'TASK_ASSIGN' : 'UNASSIGN',
         entityType: 'Task',
@@ -634,6 +667,26 @@ myRouter.patch(
         departmentId: task.departmentId,
         oldValue: { assignee: oldDto.assignee?.name ?? null },
         newValue: { assignee: newDto.assignee?.name ?? null },
+      });
+      if (newDto.assignee) {
+        await notify(req, [newDto.assignee.id], {
+          kind: 'TASK_ASSIGNED',
+          title: 'A task was assigned to you',
+          body: newDto.title,
+          link: `/tasks?task=${task.id}`,
+          entityType: 'Task',
+          entityId: task.id,
+        });
+      }
+    }
+    if (!reassigned && oldDto.status !== newDto.status && newDto.assignee) {
+      await notify(req, [newDto.assignee.id], {
+        kind: 'TASK_MOVED',
+        title: `Your task moved to ${newDto.status}`,
+        body: newDto.title,
+        link: `/tasks?task=${task.id}`,
+        entityType: 'Task',
+        entityId: task.id,
       });
     }
     res.json({ item: newDto });

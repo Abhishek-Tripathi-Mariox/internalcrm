@@ -35,8 +35,48 @@ const TL_ICON: Record<string, IconName> = {
   FOLLOWUP: 'clock',
 };
 
+/** What a timeline row is, for filtering. Email and WhatsApp read as one
+ *  thing to a salesperson, so they share a bucket. */
+type TimelineKind = 'CALL' | 'MEETING' | 'MESSAGE' | 'NOTE' | 'FOLLOWUP' | 'UPDATE';
+
+const KIND_LABEL: Record<TimelineKind, string> = {
+  CALL: 'Calls',
+  FOLLOWUP: 'Follow-ups',
+  NOTE: 'Notes',
+  MEETING: 'Meetings',
+  MESSAGE: 'Messages',
+  UPDATE: 'Updates',
+};
+
+/** Chip order — the ones a salesperson reaches for first. */
+const KIND_ORDER: TimelineKind[] = [
+  'CALL',
+  'FOLLOWUP',
+  'NOTE',
+  'MEETING',
+  'MESSAGE',
+  'UPDATE',
+];
+
+function kindOfActivity(type: string): TimelineKind {
+  switch (type) {
+    case 'CALL':
+      return 'CALL';
+    case 'MEETING':
+      return 'MEETING';
+    case 'EMAIL':
+    case 'WHATSAPP':
+      return 'MESSAGE';
+    case 'SYSTEM':
+      return 'UPDATE';
+    default:
+      return 'NOTE';
+  }
+}
+
 interface TimelineEntry {
   key: string;
+  kind: TimelineKind;
   ts: string;
   icon: IconName;
   title: string;
@@ -136,6 +176,9 @@ export function LeadDetailDrawer({
     }
   };
 
+  // One kind at a time: "show me just the calls" is the actual question.
+  const [kindFilter, setKindFilter] = useState<TimelineKind | null>(null);
+
   const summary = useMemo(() => {
     const calls = (lead?.activities ?? []).filter((a) => a.type === 'CALL');
     return {
@@ -161,6 +204,7 @@ export function LeadDetailDrawer({
                 : undefined;
       entries.push({
         key: `a-${a.id}`,
+        kind: kindOfActivity(a.type),
         ts: a.occurredAt,
         icon: TL_ICON[a.type] ?? 'edit',
         title:
@@ -188,6 +232,7 @@ export function LeadDetailDrawer({
               : { cls: 'mc-warn', label: 'Pending' };
       entries.push({
         key: `f-${f.id}`,
+        kind: 'FOLLOWUP',
         ts,
         icon: 'clock',
         title: `Follow-up · ${FU_TYPE_LABEL[f.type]}`,
@@ -200,6 +245,19 @@ export function LeadDetailDrawer({
     }
     return entries.sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
   }, [lead]);
+
+  // Counts come from the whole timeline, so a chip never lies about how much
+  // is behind it while a filter is on.
+  const kindCounts = useMemo(() => {
+    const counts = {} as Record<TimelineKind, number>;
+    for (const e of timeline) counts[e.kind] = (counts[e.kind] ?? 0) + 1;
+    return counts;
+  }, [timeline]);
+
+  const shown = useMemo(
+    () => (kindFilter ? timeline.filter((e) => e.kind === kindFilter) : timeline),
+    [timeline, kindFilter],
+  );
 
   if (!lead) return null;
 
@@ -482,12 +540,40 @@ export function LeadDetailDrawer({
         </div>
 
         <div className="section-label">Activity Timeline</div>
+        {timeline.length > 0 && (
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+            <button
+              type="button"
+              className={`status-chip chip-btn status-neutral${kindFilter === null ? ' on' : ''}`}
+              aria-pressed={kindFilter === null}
+              onClick={() => setKindFilter(null)}
+            >
+              All {timeline.length}
+            </button>
+            {KIND_ORDER.filter((k) => (kindCounts[k] ?? 0) > 0).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className={`status-chip chip-btn status-neutral${kindFilter === k ? ' on' : ''}`}
+                aria-pressed={kindFilter === k}
+                title={kindFilter === k ? 'Show everything' : `Show only: ${KIND_LABEL[k]}`}
+                onClick={() => setKindFilter(kindFilter === k ? null : k)}
+              >
+                {KIND_LABEL[k]} {kindCounts[k]}
+              </button>
+            ))}
+          </div>
+        )}
         {timeline.length === 0 ? (
           <p className="muted" style={{ fontSize: 13 }}>
             Nothing yet — log an activity or add a follow-up.
           </p>
+        ) : shown.length === 0 ? (
+          <p className="muted" style={{ fontSize: 13 }}>
+            No {KIND_LABEL[kindFilter!].toLowerCase()} on this lead yet.
+          </p>
         ) : (
-          timeline.map((entry) => (
+          shown.map((entry) => (
             <div key={entry.key} className="list-row" style={{ alignItems: 'flex-start', gap: 12 }}>
               <div className="tl-icon">
                 <Icon name={entry.icon} size={15} />

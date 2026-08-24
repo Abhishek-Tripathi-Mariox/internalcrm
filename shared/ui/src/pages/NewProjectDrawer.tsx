@@ -10,7 +10,7 @@ import { useAuth } from '../auth';
 import { Drawer } from '../components/Drawer';
 import { useToast } from '../components/Toast';
 import { Icon } from '../icons';
-import { memberOptionLabel } from '../components/memberOption';
+import { groupByLeadTeam, memberOptionLabel } from '../components/memberOption';
 
 interface TeamRow {
   key: number;
@@ -119,31 +119,14 @@ export function NewProjectDrawer({
   const teamLeads = useMemo(() => members.filter((m) => m.role === 'TEAM_LEAD'), [members]);
 
   /**
-   * Who may be allocated hours. With a lead picked, that is the lead plus the
-   * people reporting to them — the point of assigning a lead is that the team
-   * below follows. With none, the whole department stays available.
+   * Everyone in the department can hold hours — a project often needs someone
+   * from outside the lead's own team. Picking a lead only sorts their people
+   * to the top, it never takes anyone away.
    */
-  const allocatable = useMemo(() => {
-    if (!form.teamLeadId) return members;
-    return members.filter(
-      (m) =>
-        m.id === form.teamLeadId ||
-        m.teamLeads.some((t) => t.id === form.teamLeadId),
-    );
-  }, [members, form.teamLeadId]);
-
-  // Changing the lead drops allocations for anyone no longer on that team,
-  // rather than leaving rows that would fail validation on save.
-  useEffect(() => {
-    if (!form.teamLeadId) return;
-    const allowed = new Set(allocatable.map((m) => m.id));
-    setMilestones((ms) =>
-      ms.map((m) => ({
-        ...m,
-        team: m.team.filter((t) => !t.userId || allowed.has(t.userId)),
-      })),
-    );
-  }, [form.teamLeadId, allocatable]);
+  const memberGroups = useMemo(
+    () => groupByLeadTeam(members, form.teamLeadId),
+    [members, form.teamLeadId],
+  );
 
   const totalHours = int(form.totalHours);
   const allocated = milestones.reduce((s, m) => s + int(m.hours), 0);
@@ -371,8 +354,8 @@ export function NewProjectDrawer({
               : teamLeads.length === 0
                 ? 'No team lead in this department yet.'
                 : form.teamLeadId
-                  ? `Milestone hours can be allocated to this lead and their ${Math.max(0, allocatable.length - 1)} team member${allocatable.length - 1 === 1 ? '' : 's'}.`
-                  : 'Pick one to narrow the milestone team to their people.'}
+                  ? 'Their team is listed first below — anyone else in the department can still be allocated hours.'
+                  : 'Pick one to sort their people to the top of the milestone team lists.'}
           </span>
         </div>
 
@@ -496,11 +479,23 @@ export function NewProjectDrawer({
                     <option value="" disabled>
                       Select member…
                     </option>
-                    {allocatable.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {memberOptionLabel(emp, form.teamLeadId)}
-                      </option>
-                    ))}
+                    {memberGroups.map((g) =>
+                      g.label ? (
+                        <optgroup key={g.label} label={g.label}>
+                          {g.members.map((emp) => (
+                            <option key={emp.id} value={emp.id}>
+                              {memberOptionLabel(emp, form.teamLeadId)}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ) : (
+                        g.members.map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {memberOptionLabel(emp, form.teamLeadId)}
+                          </option>
+                        ))
+                      ),
+                    )}
                   </select>
                   <input
                     className="input"
@@ -529,7 +524,7 @@ export function NewProjectDrawer({
                   type="button"
                   className="btn btn-ghost"
                   onClick={() => addTeamRow(m.key)}
-                  disabled={allocatable.length === 0}
+                  disabled={members.length === 0}
                 >
                   <Icon name="plus" size={15} /> Add team member
                 </button>

@@ -138,8 +138,9 @@ export function TeamWorkdayCard() {
             <tbody>
               {items.map(({ user: u, workday: w }) => {
                 const worked = w?.workedSeconds ?? 0;
-                const target = w?.targetHours ?? 8;
-                const pct = Math.min(100, Math.round((worked / 3600 / target) * 100));
+                const pct = w
+                  ? Math.min(100, Math.round((worked / 3600 / w.targetHours) * 100))
+                  : 0;
                 return (
                   <tr key={u.id}>
                     <td>

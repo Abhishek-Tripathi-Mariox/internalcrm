@@ -19,6 +19,7 @@ interface TaskRecord {
   priority: string;
   allocatedHours: number;
   dueDate: Date | null;
+  updatedAt: Date;
   project: { id: string; name: string } | null;
   milestone: { id: string; name: string } | null;
   department: { id: string; name: string };
@@ -50,6 +51,7 @@ export function toTaskDto(task: TaskRecord): TaskDto {
     departmentId: task.department.id,
     departmentName: task.department.name,
     assignee: task.assignee,
+    updatedAt: task.updatedAt.toISOString(),
     attachments: task.attachments.map((a) => ({
       id: a.id,
       name: a.name,

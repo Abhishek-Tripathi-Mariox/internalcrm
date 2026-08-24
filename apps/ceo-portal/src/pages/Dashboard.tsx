@@ -9,11 +9,13 @@ import {
   Pagination,
   StatCard,
   TeamWorkdayCard,
+  DashboardInsights,
+  Icon,
   api,
   useAuth,
   usePagination,
 } from '@mariox/ui';
-import { firstName } from '@mariox/utils';
+import { firstName, formatHours } from '@mariox/utils';
 
 /** Global dashboard: company-wide stats plus a per-department summary. */
 export function Dashboard() {
@@ -44,6 +46,13 @@ export function Dashboard() {
     d.employeeCount + d.teamLeadCount + d.managerCount;
   const maxHeadcount = Math.max(1, ...data.departments.map(headcountOf));
 
+  // Only departments that actually booked something — a list of zeroes says
+  // nothing and pushes the ones that matter off the card.
+  const deptHoursSorted = data.departments
+    .filter((d) => d.hoursThisMonth > 0)
+    .sort((a, b) => b.hoursThisMonth - a.hoursThisMonth);
+  const maxDeptHours = Math.max(1, ...deptHoursSorted.map((d) => d.hoursThisMonth));
+
   return (
     <>
       <PageHeader
@@ -64,6 +73,41 @@ export function Dashboard() {
         <StatCard label="Departments" value={data.totalDepartments} icon="building" />
         <StatCard label="Active projects" value={data.activeProjects} icon="briefcase" tint="blue" />
         <StatCard label="Pending tasks" value={data.pendingTasks} icon="tasks" tint="warm" />
+      </div>
+
+      <DashboardInsights data={data} />
+
+      <div className="card">
+          <div className="card-title">
+            <span className="row" style={{ gap: 8 }}>
+              <Icon name="chart" size={17} /> Hours by department
+            </span>
+          </div>
+          {deptHoursSorted.length === 0 ? (
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              Nothing booked this month yet.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {deptHoursSorted.map((d) => (
+                <div key={d.id}>
+                  <div className="row spread" style={{ marginBottom: 4 }}>
+                    <span style={{ fontSize: 13 }}>{d.name}</span>
+                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      {formatHours(d.hoursThisMonth)}h
+                    </span>
+                  </div>
+                  <div className="progress">
+                    <span
+                      style={{
+                        width: `${Math.round((d.hoursThisMonth / maxDeptHours) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
       </div>
 
       <TeamWorkdayCard />

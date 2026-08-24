@@ -283,6 +283,8 @@ export interface TaskDto {
   departmentName: string;
   assignee: { id: string; name: string } | null;
   attachments: TaskAttachmentDto[];
+  /** Last change of any kind — what "untouched for N days" is measured from. */
+  updatedAt: string;
 }
 
 export interface AuditLogDto {
@@ -310,9 +312,57 @@ export interface DepartmentSummary {
   employeeCount: number;
   projectCount: number;
   pendingTaskCount: number;
+  /** Hours booked this month by this department's people. */
+  hoursThisMonth: number;
 }
 
-export interface CeoDashboardDto {
+/** Why a project needs looking at. A project can carry more than one. */
+export type ProjectRiskFlag = 'OVER_BUDGET' | 'OVERDUE' | 'BURN_AHEAD';
+
+export interface ProjectRiskDto {
+  id: string;
+  name: string;
+  code: string | null;
+  departmentName: string;
+  status: ProjectStatus;
+  /** Budget including change-request hours — what the project may actually spend. */
+  budgetHours: number;
+  /** Hours actually booked through the workday timer, not the stored counter. */
+  loggedHours: number;
+  /** Share of the budget spent, 0–999. */
+  hoursPct: number;
+  /** Share of the schedule elapsed, or null when the dates are missing. */
+  timePct: number | null;
+  deadline: string | null;
+  daysLate: number | null;
+  flags: ProjectRiskFlag[];
+}
+
+export interface PipelineStageDto {
+  stage: string;
+  count: number;
+  value: number;
+}
+
+/**
+ * The analytical half of a dashboard, identical in shape for every role and
+ * different only in scope: the CEO's covers the company, a manager's their
+ * department, a lead's their own team. One shape means one component renders
+ * all three instead of three that drift apart.
+ */
+export interface DashboardInsightsDto {
+  attention: AttentionCountsDto;
+  delivery: DeliveryStatsDto;
+  /** Live projects in scope that need attention, worst first. */
+  projectsAtRisk: ProjectRiskDto[];
+  liveProjects: number;
+  /** Empty when the scope holds no leads at all — then it is not their job. */
+  pipeline: PipelineStageDto[];
+  pipelineOpenValue: number;
+  pipelineWonValue: number;
+}
+
+export interface CeoDashboardDto extends DashboardInsightsDto {
   kind: 'ceo';
   totalEmployees: number;
   totalManagers: number;
@@ -323,7 +373,31 @@ export interface CeoDashboardDto {
   departments: DepartmentSummary[];
 }
 
-export interface ManagerDashboardDto {
+/** Things that are quietly rotting. Every one of these is somebody's job. */
+export interface AttentionCountsDto {
+  overdueFollowUps: number;
+  overdueTasks: number;
+  unassignedTasks: number;
+  /** Open tasks nobody has touched in a fortnight. */
+  staleTasks: number;
+  openBugs: number;
+}
+
+export interface DeliveryStatsDto {
+  hoursThisMonth: number;
+  hoursPrevMonth: number;
+  /**
+   * Booked hours as a share of the target on the days people actually started
+   * a workday — null when nobody has. It answers "on the days worked, was the
+   * target filled", not "is the company at capacity".
+   */
+  utilisationPct: number | null;
+  /** Hours and money change requests have added to live scope. */
+  scopeAddedHours: number;
+  scopeAddedValue: number;
+}
+
+export interface ManagerDashboardDto extends DashboardInsightsDto {
   kind: 'manager';
   department: DepartmentRef;
   teamSize: number;
@@ -333,7 +407,7 @@ export interface ManagerDashboardDto {
   team: Array<Pick<UserDto, 'id' | 'name' | 'title' | 'status'>>;
 }
 
-export interface EmployeeDashboardDto {
+export interface EmployeeDashboardDto extends DashboardInsightsDto {
   kind: 'employee';
   department: DepartmentRef | null;
   myProjects: number;
@@ -356,7 +430,7 @@ export interface TeamMemberDto {
 }
 
 /** Team lead dashboard: own workload first, then the team they lead. */
-export interface TeamLeadDashboardDto {
+export interface TeamLeadDashboardDto extends DashboardInsightsDto {
   kind: 'teamlead';
   department: DepartmentRef | null;
   myProjects: number;
@@ -758,4 +832,137 @@ export interface TimesheetDto {
   totalHours: number;
   leadActivities: number;
   leadsTouched: number;
+}
+
+/**
+ * Two kinds of thing reach the bell:
+ *
+ * - EVENT   something that happened once (work assigned, scope changed). It is
+ *           stored, and can be marked read.
+ * - ALERT   a condition that is true right now (a follow-up is due, a deadline
+ *           is close, somebody is locked out). It is derived on every read and
+ *           disappears by itself when the condition clears, so there is nothing
+ *           to mark read.
+ */
+export type NotificationSource = 'EVENT' | 'ALERT';
+
+export type NotificationKind =
+  | 'TASK_ASSIGNED'
+  | 'TASK_MOVED'
+  | 'CR_RAISED'
+  | 'PROJECT_ASSIGNED'
+  | 'FOLLOW_UP_DUE'
+  | 'DEADLINE_NEAR'
+  | 'PASSWORD_REQUEST';
+
+export interface NotificationDto {
+  id: string;
+  source: NotificationSource;
+  kind: NotificationKind;
+  title: string;
+  body: string | null;
+  /** Portal-relative path; the bell prefixes the portal's own base. */
+  link: string | null;
+  /** Only events carry this. Alerts are never "read". */
+  readAt: string | null;
+  createdAt: string;
+  actorName: string | null;
+  /** PASSWORD_REQUEST only: who is locked out, so the bell can act on it. */
+  subject: { id: string; name: string; email: string } | null;
+}
+
+export interface NotificationFeedDto {
+  items: NotificationDto[];
+  /** Unread events plus every live alert — what the badge shows. */
+  unread: number;
+}
+
+export type BroadcastSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
+export type BroadcastAudienceKind = 'EVERYONE' | 'ROLE' | 'DEPARTMENT' | 'PEOPLE';
+
+/** Who a broadcast goes to. Exactly one of the lists applies, per `kind`. */
+export interface BroadcastAudienceInput {
+  kind: BroadcastAudienceKind;
+  roles?: Role[];
+  departmentIds?: string[];
+  userIds?: string[];
+}
+
+export interface CreateBroadcastInput {
+  title: string;
+  body: string;
+  severity?: BroadcastSeverity;
+  /** Stops blocking after this moment; the record and its acks remain. */
+  expiresAt?: string;
+  audience: BroadcastAudienceInput;
+}
+
+/** What a recipient is shown — no author-only figures. */
+export interface PendingBroadcastDto {
+  id: string;
+  title: string;
+  body: string;
+  severity: BroadcastSeverity;
+  createdAt: string;
+  from: { id: string; name: string; title: string | null };
+}
+
+export interface BroadcastDto {
+  id: string;
+  title: string;
+  body: string;
+  severity: BroadcastSeverity;
+  createdAt: string;
+  expiresAt: string | null;
+  closedAt: string | null;
+  audienceKind: BroadcastAudienceKind;
+  audienceLabel: string;
+  createdBy: { id: string; name: string };
+  recipientCount: number;
+  acknowledgedCount: number;
+  /** True while it still stops people — not expired, not closed, not all read. */
+  active: boolean;
+}
+
+/** One person's line on the acknowledgement list. */
+export interface BroadcastReceiptDto {
+  user: {
+    id: string;
+    name: string;
+    title: string | null;
+    departmentName: string | null;
+  };
+  acknowledgedAt: string | null;
+}
+
+export interface BroadcastDetailDto extends BroadcastDto {
+  receipts: BroadcastReceiptDto[];
+}
+
+/**
+ * Everything a supervisor wants when they click a name in a listing — the
+ * profile plus what that person is doing right now. Read-only: editing is a
+ * separate, deliberate step.
+ */
+export interface MemberOverviewDto {
+  user: UserDto;
+  /** Today's timer, or null when the day has not been started. */
+  today: {
+    status: WorkdayStatus;
+    startedAt: string;
+    workedSeconds: number;
+    targetHours: number;
+    /** Hours booked against work today, which the timer does not have to match. */
+    bookedHours: number;
+  } | null;
+  tasks: { open: number; done: number; overdue: number };
+  /** Projects they are assigned to, most recent first. */
+  projects: Array<{ id: string; name: string; status: ProjectStatus }>;
+  /** Hours booked this month, and the same figure a month ago. */
+  hoursThisMonth: number;
+  hoursPrevMonth: number;
+  /** Open leads they own — zero for anyone outside sales. */
+  openLeads: number;
+  /** Their last few touchpoints, whatever kind of work they do. */
+  recentTasks: Array<{ id: string; title: string; status: string; updatedAt: string }>;
 }
