@@ -102,10 +102,14 @@ workdayRouter.get(
   asyncHandler(async (req, res) => {
     const w = await todayWorkday(req.user!.id);
     // The target travels even when no day has started, so the card never has
-    // to invent one.
+    // to invent one — and so does the server's own clock and calendar day.
+    // A browser clock that is wrong or in another timezone would otherwise
+    // tick a different number of hours than the ones being recorded.
     res.json({
       item: w ? toDto(w) : null,
       defaultTargetHours: DEFAULT_TARGET_HOURS,
+      serverTime: new Date().toISOString(),
+      today: todayKey(),
     });
   }),
 );

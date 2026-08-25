@@ -1,8 +1,21 @@
 import type { TaskDto } from '../../../../shared/types/src/index';
 
+/**
+ * A due date is a day, not a moment.
+ *
+ * Stored with a time, the same day saved twice reads as a change — the form
+ * sends local midnight while an older row might carry 08:41 — and the history
+ * fills with edits nobody made. Everything is pinned to the start of the day.
+ */
+export function startOfDay(value: string | Date): Date {
+  const d = new Date(value);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
 export const taskInclude = {
   project: { select: { id: true, name: true } },
-  milestone: { select: { id: true, name: true } },
+  milestone: { select: { id: true, name: true, hours: true } },
   department: { select: { id: true, name: true } },
   assignee: { select: { id: true, name: true } },
   attachments: {
@@ -21,7 +34,7 @@ interface TaskRecord {
   dueDate: Date | null;
   updatedAt: Date;
   project: { id: string; name: string } | null;
-  milestone: { id: string; name: string } | null;
+  milestone: { id: string; name: string; hours: number } | null;
   department: { id: string; name: string };
   assignee: { id: string; name: string } | null;
   attachments: Array<{
@@ -48,6 +61,7 @@ export function toTaskDto(task: TaskRecord): TaskDto {
     projectName: task.project?.name ?? null,
     milestoneId: task.milestone?.id ?? null,
     milestoneName: task.milestone?.name ?? null,
+    milestoneHours: task.milestone?.hours ?? null,
     departmentId: task.department.id,
     departmentName: task.department.name,
     assignee: task.assignee,

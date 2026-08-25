@@ -8,7 +8,11 @@ import {
   type TaskDto,
   type TaskStatus,
 } from "../../../types/src/index";
-import { formatDate, taskStatusLabel } from "../../../utils/src/index";
+import {
+  formatDate,
+  milestoneLabel,
+  taskStatusLabel,
+} from "../../../utils/src/index";
 import { api, ApiError } from "../api";
 import { useTaskOptions } from "../taskOptions";
 import { KanbanBoard } from "../components/KanbanBoard";
@@ -291,7 +295,9 @@ export function MyTasksPage() {
                             <span className="muted">—</span>
                           )}
                           {t.milestoneName && (
-                            <div className="cell-sub">{t.milestoneName}</div>
+                            <div className="cell-sub">
+                              {milestoneLabel(t.milestoneName, t.milestoneHours)}
+                            </div>
                           )}
                         </td>
                         <td>

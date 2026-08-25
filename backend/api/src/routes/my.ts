@@ -17,7 +17,7 @@ import { pageArgs, pageResponse, readPageParams } from '../lib/pagination';
 import { prisma } from '../lib/prisma';
 import { projectInclude, toScopedProjectDto } from '../lib/projectDto';
 import { syncMilestoneStatus, syncProjectStatus, syncStatuses } from '../lib/statusSync';
-import { taskInclude, toTaskDto } from '../lib/taskDto';
+import { startOfDay, taskInclude, toTaskDto } from '../lib/taskDto';
 import { assertValidTaskVocabulary } from '../lib/taskVocabulary';
 import { validateRefs } from './tasks';
 import { authenticate, teamScopeIds } from '../middleware/auth';
@@ -477,7 +477,7 @@ myRouter.post(
         milestoneId: body.milestoneId,
         assigneeId: body.assigneeId ?? null,
         allocatedHours: body.allocatedHours ?? 0,
-        dueDate: body.dueDate ? new Date(body.dueDate) : null,
+        dueDate: body.dueDate ? startOfDay(body.dueDate) : null,
       },
       include: taskInclude,
     });
@@ -554,6 +554,9 @@ const teamTaskUpdateSchema = z.object({
   assigneeId: z.string().nullable().optional(),
   allocatedHours: z.number().int().min(0).max(10000).optional(),
   dueDate: z.string().datetime().nullable().optional(),
+  /** Why the deadline moved. Required when it does — a date that slips
+   *  without a stated reason is the one nobody can account for later. */
+  dueDateReason: z.string().trim().min(3).max(300).optional(),
 });
 
 /**
@@ -573,6 +576,17 @@ myRouter.patch(
     const body = parseBody(teamTaskUpdateSchema, req.body);
     await assertValidTaskVocabulary(body.status, body.priority);
     const { task, scope } = await leadTask(user, req.params.id);
+
+    // A deadline that slips without a stated reason is the one nobody can
+    // account for later, so the reason is part of the change, not a note
+    // somebody might add afterwards.
+    const dueChanged =
+      body.dueDate !== undefined &&
+      (body.dueDate ? startOfDay(body.dueDate).getTime() : null) !==
+        (task.dueDate ? startOfDay(task.dueDate).getTime() : null);
+    if (dueChanged && !body.dueDateReason) {
+      throw validationError('Say why the due date is changing.');
+    }
 
     const effectiveAssigneeId =
       body.assigneeId === undefined ? task.assigneeId : body.assigneeId;
@@ -615,7 +629,7 @@ myRouter.patch(
           body.dueDate === undefined
             ? task.dueDate
             : body.dueDate
-              ? new Date(body.dueDate)
+              ? startOfDay(body.dueDate)
               : null,
       },
       include: taskInclude,
@@ -655,6 +669,7 @@ myRouter.patch(
         assignee: newDto.assignee?.name ?? null,
         allocatedHours: newDto.allocatedHours,
         dueDate: newDto.dueDate,
+        ...(dueChanged ? { dueDateReason: body.dueDateReason } : {}),
       },
     });
     const reassigned = (task.assigneeId ?? null) !== (updated.assigneeId ?? null);

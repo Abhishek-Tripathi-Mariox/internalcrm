@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { MemberOverviewDto, WorkdayStatus } from '../../../types/src/index';
+import type { MemberOverviewDto, OrgNodeDto, WorkdayStatus } from '../../../types/src/index';
 import {
   formatDate,
   formatHours,
@@ -22,6 +22,37 @@ const WORK_TONE: Record<WorkdayStatus, { cls: string; label: string }> = {
 function fmtHM(seconds: number): string {
   const s = Math.max(0, seconds);
   return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
+}
+
+/**
+ * One name in the reporting line. A lead's own people hang under them, which
+ * is the difference between a list of names and knowing who works with whom.
+ */
+function OrgLine({ node, depth = 0 }: { node: OrgNodeDto; depth?: number }) {
+  return (
+    <>
+      <div className="list-row" style={depth > 0 ? { paddingLeft: 12 } : undefined}>
+        <Avatar name={node.name} size={26} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="cell-main">{node.name}</div>
+          <div className="cell-sub">{node.title ?? roleLabel(node.role)}</div>
+        </div>
+        {node.members.length > 0 && (
+          <span className="mini-chip mc-neutral">
+            {node.members.length} {node.members.length === 1 ? 'member' : 'members'}
+          </span>
+        )}
+        {node.status === 'INACTIVE' && <UserStatusChip status={node.status} />}
+      </div>
+      {node.members.length > 0 && (
+        <div className="org-branch">
+          {node.members.map((m) => (
+            <OrgLine key={m.id} node={m} depth={depth + 1} />
+          ))}
+        </div>
+      )}
+    </>
+  );
 }
 
 /**
@@ -194,6 +225,36 @@ export function MemberDetailDrawer({
               </>
             )}
           </dl>
+
+          {(data.hierarchy.reportsTo.length > 0 || data.hierarchy.team.length > 0) && (
+            <>
+              <div className="section-label">Reporting line</div>
+              {data.hierarchy.reportsTo.length > 0 && (
+                <>
+                  <p className="cell-sub" style={{ margin: '0 0 4px' }}>
+                    {u.name.split(' ')[0]} reports to
+                  </p>
+                  {data.hierarchy.reportsTo.map((n) => (
+                    <OrgLine key={n.id} node={n} />
+                  ))}
+                </>
+              )}
+              {data.hierarchy.team.length > 0 && (
+                <>
+                  <p
+                    className="cell-sub"
+                    style={{ margin: data.hierarchy.reportsTo.length > 0 ? '10px 0 4px' : '0 0 4px' }}
+                  >
+                    Their team ·{' '}
+                    {data.hierarchy.team.reduce((n, t) => n + 1 + t.members.length, 0)} people
+                  </p>
+                  {data.hierarchy.team.map((n) => (
+                    <OrgLine key={n.id} node={n} />
+                  ))}
+                </>
+              )}
+            </>
+          )}
 
           <div className="section-label">
             Projects {data.projects.length > 0 && `· ${data.projects.length}`}

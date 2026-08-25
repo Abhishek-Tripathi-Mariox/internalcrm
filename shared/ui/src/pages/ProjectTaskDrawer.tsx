@@ -15,6 +15,7 @@ import { TaskAttachmentsSection } from '../components/TaskAttachmentsSection';
 import { TaskStatusChip } from '../components/chips';
 import { useToast } from '../components/Toast';
 import { Icon } from '../icons';
+import { TaskHistory } from '../components/TaskHistory';
 
 function isOverdue(t: TaskDto): boolean {
   return !!t.dueDate && t.status !== 'DONE' && new Date(t.dueDate).getTime() < Date.now();
@@ -57,8 +58,14 @@ export function ProjectTaskDrawer({
     assigneeId: '',
     allocatedHours: '',
     dueDate: '',
+    dueDateReason: '',
   });
   const [error, setError] = useState<string | null>(null);
+
+  // Compared as days: the stored value carries a time, the input does not.
+  const dueMoved =
+    !!task &&
+    (form.dueDate || '') !== (task.dueDate?.slice(0, 10) ?? '');
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -74,6 +81,7 @@ export function ProjectTaskDrawer({
       assigneeId: task.assignee?.id ?? '',
       allocatedHours: task.allocatedHours > 0 ? String(task.allocatedHours) : '',
       dueDate: task.dueDate ? task.dueDate.slice(0, 10) : '',
+      dueDateReason: '',
     });
     setError(null);
     setConfirmingDelete(false);
@@ -93,6 +101,7 @@ export function ProjectTaskDrawer({
       assigneeId: '',
       allocatedHours: '',
       dueDate: '',
+      dueDateReason: '',
     });
     setError(null);
     setConfirmingDelete(false);
@@ -168,6 +177,7 @@ export function ProjectTaskDrawer({
           assigneeId: form.assigneeId || null,
           allocatedHours: parseInt(form.allocatedHours, 10) || 0,
           dueDate: form.dueDate ? new Date(form.dueDate).toISOString() : null,
+          dueDateReason: dueMoved ? form.dueDateReason.trim() : undefined,
         });
         toast('success', `"${res.item.title}" updated.`);
         onSaved(res.item);
@@ -392,6 +402,24 @@ export function ProjectTaskDrawer({
               />
             </div>
           </div>
+          {/* A deadline that slips without a stated reason is the one nobody
+              can account for later. Asked for only when it actually moves. */}
+          {dueMoved && (
+            <div className="field">
+              <label htmlFor="td-due-why">Why is the due date changing?</label>
+              <input
+                id="td-due-why"
+                className="input"
+                required
+                minLength={3}
+                maxLength={300}
+                placeholder="e.g. client pushed the review by a week"
+                value={form.dueDateReason}
+                onChange={(e) => setForm({ ...form, dueDateReason: e.target.value })}
+              />
+              <span className="hint">It is recorded in the task's history.</span>
+            </div>
+          )}
           {hoursInfo.issue && (
             <div className="limit-msg" role="alert">
               <Icon name="warning" size={14} /> {hoursInfo.issue}
@@ -399,6 +427,17 @@ export function ProjectTaskDrawer({
           )}
         </form>
         {task && <TaskAttachmentsSection task={task} onUpdated={onSaved} />}
+        {/* Last, after the details: history is what you scroll to,
+            not what you land on. Only an existing task has one. */}
+        {task && (
+          <>
+            <div className="divider" />
+            <div className="field">
+              <label>Activity</label>
+              <TaskHistory taskId={task.id} />
+            </div>
+          </>
+        )}
       </Drawer>
 
       <ConfirmDialog

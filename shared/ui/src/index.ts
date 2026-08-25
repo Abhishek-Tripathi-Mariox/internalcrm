@@ -8,6 +8,13 @@ export {
   type PortalConfig,
 } from './auth';
 export { Icon, type IconName } from './icons';
+export {
+  isClockSynced,
+  serverNow,
+  serverOffsetMs,
+  serverToday,
+  syncServerClock,
+} from './serverClock';
 export { isSalesDepartment } from '../../utils/src/index';
 export { useTaskOptions } from './taskOptions';
 export { AppShell, type NavChild, type NavEntry } from './components/AppShell';
@@ -19,6 +26,7 @@ export { Drawer } from './components/Drawer';
 export { MemberDetailDrawer } from './components/MemberDetailDrawer';
 export { PageHeader } from './components/PageHeader';
 export { Pagination, usePagination } from './components/Pagination';
+export { SearchSelect, type SearchOption } from './components/SearchSelect';
 export { StatCard } from './components/StatCard';
 export { TeamWorkdayCard } from './components/TeamWorkdayCard';
 export { WorkSessionCard } from './components/WorkSessionCard';

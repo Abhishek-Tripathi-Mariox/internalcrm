@@ -4,6 +4,7 @@ import type {
   BroadcastAudienceKind,
   BroadcastDetailDto,
   BroadcastDto,
+  BroadcastKind,
   BroadcastSeverity,
   PendingBroadcastDto,
 } from '../../../../shared/types/src/index';
@@ -162,10 +163,12 @@ broadcastsRouter.get(
 
     const items: PendingBroadcastDto[] = rows.map((r) => ({
       id: r.broadcast.id,
+      kind: r.broadcast.kind as BroadcastKind,
       title: r.broadcast.title,
       body: r.broadcast.body,
       severity: r.broadcast.severity as BroadcastSeverity,
       createdAt: r.broadcast.createdAt.toISOString(),
+      link: r.broadcast.link,
       from: r.broadcast.createdBy,
     }));
     res.json({ items });
@@ -252,9 +255,13 @@ broadcastsRouter.get(
   requireRole('SUPER_ADMIN'),
   asyncHandler(async (req, res) => {
     const params = readPageParams(req);
+    // Announcements only: this page is the record of what the CEO sent, and
+    // the alerts the app raises on an assignment would bury it within a week.
+    const where = { kind: 'ANNOUNCEMENT' };
     const [total, rows] = await Promise.all([
-      prisma.broadcast.count(),
+      prisma.broadcast.count({ where }),
       prisma.broadcast.findMany({
+        where,
         include: listInclude,
         orderBy: { createdAt: 'desc' },
         ...pageArgs(params),

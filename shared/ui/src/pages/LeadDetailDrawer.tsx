@@ -102,6 +102,13 @@ const nowDate = () => {
  * Follow-up (with assignee + date + time), Add Note and Edit Lead.
  */
 export function LeadDetailDrawer({
+  /**
+   * Winning a deal creates the project it becomes, so the drawer hands that
+   * back to the page rather than moving the stage on its own. Pages that
+   * cannot host the project form leave it out, and the option is then not
+   * offered at all — better than offering it and refusing.
+   */
+  onWin,
   lead,
   onClose,
   onUpdated,
@@ -111,6 +118,7 @@ export function LeadDetailDrawer({
   onClose: () => void;
   onUpdated: (item: LeadDto) => void;
   onEdit?: (lead: LeadDto) => void;
+  onWin?: (lead: LeadDto) => void;
 }) {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -273,6 +281,13 @@ export function LeadDetailDrawer({
     if (stage === 'LOST') {
       setLostReasonText('');
       setPendingLost(true);
+      return;
+    }
+    // Won means there is a project to deliver. Hand it back so the page can
+    // open the project form — the server refuses a bare stage change, and
+    // being shown that refusal is no use to anybody.
+    if (stage === 'WON' && !lead.project && onWin) {
+      onWin(lead);
       return;
     }
     setStageBusy(true);
@@ -448,11 +463,16 @@ export function LeadDetailDrawer({
             disabled={stageBusy}
             onChange={(e) => changeStage(e.target.value)}
           >
-            {(options?.stages ?? [lead.stage]).map((s) => (
-              <option key={s} value={s}>
-                {leadStageChip(s).label}
-              </option>
-            ))}
+            {(options?.stages ?? [lead.stage])
+              // Winning creates the project it becomes. Where this drawer has
+              // nowhere to open that form, the option is left out rather than
+              // offered and then refused.
+              .filter((s) => s !== 'WON' || lead.stage === 'WON' || !!onWin)
+              .map((s) => (
+                <option key={s} value={s}>
+                  {leadStageChip(s).label}
+                </option>
+              ))}
           </select>
           {pendingLost && (
             <div style={{ marginTop: 8 }}>

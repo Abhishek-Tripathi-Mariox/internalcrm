@@ -1,4 +1,11 @@
-import { useMemo, useState, type CSSProperties, type DragEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+} from "react";
 import {
   PRIORITY_ORDER,
   TASK_STATUS_ORDER,
@@ -10,6 +17,7 @@ import {
   firstName,
   formatDate,
   initials,
+  milestoneLabel,
   taskStatusLabel,
 } from "../../../utils/src/index";
 import { PriorityMiniChip } from "./chips";
@@ -62,6 +70,44 @@ export function KanbanBoard({
     columns && columns.length > 0 ? columns : TASK_STATUS_ORDER;
   const [dragId, setDragId] = useState<string | null>(null);
   const [overCol, setOverCol] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  /**
+   * A vertical wheel pans the board sideways once the column under the pointer
+   * has nothing left to scroll.
+   *
+   * Columns scroll vertically on their own, which left the board with no way
+   * to move sideways except finding a thin scrollbar at the bottom of a tall
+   * page. Hovering a column that can still scroll keeps the old behaviour;
+   * everywhere else the wheel does the thing there is actually room for.
+   */
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+
+    const onWheel = (e: WheelEvent) => {
+      // A real sideways gesture (trackpad, tilt wheel) already does the job.
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (wrap.scrollWidth <= wrap.clientWidth) return;
+
+      const body = (e.target as HTMLElement | null)?.closest?.(".kanban-col-body");
+      if (body instanceof HTMLElement && body.scrollHeight > body.clientHeight) {
+        const atTop = body.scrollTop <= 0 && e.deltaY < 0;
+        const atEnd =
+          Math.ceil(body.scrollTop + body.clientHeight) >= body.scrollHeight &&
+          e.deltaY > 0;
+        // Still room in the column — that is what the wheel was aimed at.
+        if (!atTop && !atEnd) return;
+      }
+
+      e.preventDefault();
+      wrap.scrollLeft += e.deltaY;
+    };
+
+    // Not passive: the whole point is to take the vertical scroll over.
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => wrap.removeEventListener("wheel", onWheel);
+  }, []);
 
   const byStatus = useMemo(() => {
     const map: Record<string, TaskDto[]> = {};
@@ -99,7 +145,7 @@ export function KanbanBoard({
   };
 
   return (
-    <div className="kanban-wrap">
+    <div className="kanban-wrap" ref={wrapRef}>
       {/* The column count drives the grid width, so extra statuses extend the
           horizontal scroll rather than wrapping onto a second row. */}
       <div
@@ -185,7 +231,11 @@ export function KanbanBoard({
                       <span className="kc-key">Milestone</span>
                       <span className="kc-val">
                         <span className="txt">
-                          {t.milestoneName ?? <span className="muted">—</span>}
+                          {t.milestoneName ? (
+                            milestoneLabel(t.milestoneName, t.milestoneHours)
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
                         </span>
                       </span>
                     </div>

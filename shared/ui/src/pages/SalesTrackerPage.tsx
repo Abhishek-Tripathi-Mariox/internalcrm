@@ -9,6 +9,7 @@ import { StatCard } from '../components/StatCard';
 import { EmptyState, ErrorState, LoadingBlock } from '../components/States';
 import { Icon } from '../icons';
 import { LeadDetailDrawer } from './LeadDetailDrawer';
+import { NewProjectDrawer } from './NewProjectDrawer';
 
 type TimeRange = '' | 'today' | 'yesterday' | 'week' | 'month' | 'quarter' | 'year' | 'range';
 
@@ -65,6 +66,11 @@ export function SalesTrackerPage() {
 
   const [leads, setLeads] = useState<LeadDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Winning a deal opens the project it becomes.
+  const [winning, setWinning] = useState<LeadDto | null>(null);
+  const canCreateProject =
+    user?.role === 'SUPER_ADMIN' || user?.role === 'MANAGER';
+
   const [detail, setDetail] = useState<LeadDto | null>(null);
 
   const [search, setSearch] = useState('');
@@ -312,6 +318,24 @@ export function SalesTrackerPage() {
         onUpdated={(item) => {
           setLeads((prev) => prev?.map((l) => (l.id === item.id ? item : l)) ?? null);
           setDetail(item);
+        }}
+        onWin={
+          canCreateProject
+            ? (l) => {
+              setDetail(null);
+              setWinning(l);
+            }
+            : undefined
+        }
+      />
+
+      <NewProjectDrawer
+        open={!!winning}
+        lead={winning}
+        onClose={() => setWinning(null)}
+        onCreated={() => {
+          setWinning(null);
+          void load();
         }}
       />
     </>

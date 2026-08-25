@@ -4,7 +4,7 @@ import { ALL_TASK_STATUSES } from '../../../../shared/types/src/index';
 import { asyncHandler, forbidden, notFound, parseBody, validationError } from '../lib/errors';
 import { pageArgs, pageResponse, readPageParams, searchFilter } from '../lib/pagination';
 import { prisma } from '../lib/prisma';
-import { taskInclude, toTaskDto } from '../lib/taskDto';
+import { startOfDay, taskInclude, toTaskDto } from '../lib/taskDto';
 import { assertValidTaskVocabulary } from '../lib/taskVocabulary';
 import { authenticate, requireRole, resolveDepartmentScope } from '../middleware/auth';
 import { syncMilestoneStatus, syncProjectStatus, syncStatuses } from '../lib/statusSync';
@@ -220,7 +220,7 @@ tasksRouter.post(
         milestoneId: body.milestoneId,
         assigneeId: body.assigneeId ?? null,
         allocatedHours: body.allocatedHours ?? 0,
-        dueDate: body.dueDate ? new Date(body.dueDate) : null,
+        dueDate: body.dueDate ? startOfDay(body.dueDate) : null,
       },
       include: taskInclude,
     });
@@ -278,6 +278,9 @@ const updateSchema = z.object({
   allocatedHours: z.number().int().min(0).max(10000).optional(),
   dueDate: z.string().datetime().nullable().optional(),
   priority: z.string().trim().min(2).max(40).optional(),
+  /** Why the deadline moved. Required when it does — a date that slips
+   *  without a stated reason is the one nobody can account for later. */
+  dueDateReason: z.string().trim().min(3).max(300).optional(),
 });
 
 tasksRouter.patch(
@@ -296,6 +299,17 @@ tasksRouter.patch(
     }
 
     await assertValidTaskVocabulary(body.status, body.priority);
+
+    // A deadline that slips without a stated reason is the one nobody can
+    // account for later, so the reason is part of the change, not a note
+    // somebody might add afterwards.
+    const dueChanged =
+      body.dueDate !== undefined &&
+      (body.dueDate ? startOfDay(body.dueDate).getTime() : null) !==
+        (task.dueDate ? startOfDay(task.dueDate).getTime() : null);
+    if (dueChanged && !body.dueDateReason) {
+      throw validationError('Say why the due date is changing.');
+    }
 
     // Validate against the task's effective state after this patch, so a
     // project change without a matching milestone/assignee change fails
@@ -329,7 +343,7 @@ tasksRouter.patch(
           body.dueDate === undefined
             ? task.dueDate
             : body.dueDate
-              ? new Date(body.dueDate)
+              ? startOfDay(body.dueDate)
               : null,
       },
       include: taskInclude,
@@ -373,6 +387,7 @@ tasksRouter.patch(
         assignee: newDto.assignee?.name ?? null,
         allocatedHours: newDto.allocatedHours,
         dueDate: newDto.dueDate,
+        ...(dueChanged ? { dueDateReason: body.dueDateReason } : {}),
       },
     });
     if (assigneeChanged) {

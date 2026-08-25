@@ -14,12 +14,14 @@ import { useAuth } from '../auth';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Drawer } from '../components/Drawer';
 import { PageHeader } from '../components/PageHeader';
+import { SearchSelect } from '../components/SearchSelect';
 import { Pagination, usePagination } from '../components/Pagination';
 import { StatCard } from '../components/StatCard';
 import { EmptyState, ErrorState, LoadingBlock } from '../components/States';
 import { useToast } from '../components/Toast';
 import { Icon, type IconName } from '../icons';
 import { LeadDetailDrawer } from './LeadDetailDrawer';
+import { NewProjectDrawer } from './NewProjectDrawer';
 import { LogActivityDrawer } from './LogActivityDrawer';
 
 const TYPE_LABEL: Record<FollowUpType, string> = {
@@ -146,6 +148,11 @@ export function FollowUpsPage() {
   const [leads, setLeads] = useState<LeadDto[] | null>(null);
   const [members, setMembers] = useState<UserDto[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // Winning a deal opens the project it becomes.
+  const [winning, setWinning] = useState<LeadDto | null>(null);
+  const canCreateProject =
+    user?.role === 'SUPER_ADMIN' || user?.role === 'MANAGER';
+
   const [detailLead, setDetailLead] = useState<LeadDto | null>(null);
 
   // Filters (per reference: Owner, Type, Date + search)
@@ -373,6 +380,12 @@ export function FollowUpsPage() {
   const submitSchedule = async (e: FormEvent) => {
     e.preventDefault();
     setSchedError(null);
+    // The lead picker is a custom control, so the check is explicit rather
+    // than left to a hidden input the browser may refuse to focus.
+    if (!editing && !schedForm.leadId) {
+      setSchedError('Pick the lead this follow-up is for.');
+      return;
+    }
     setSchedBusy(true);
     try {
       const scheduledAt = new Date(`${schedForm.date}T${schedForm.time}`).toISOString();
@@ -968,23 +981,23 @@ export function FollowUpsPage() {
           {!editing && (
             <div className="field">
               <label htmlFor="s-lead">Lead *</label>
-              <select
+              {/* The contact person is who you are about to ring, so that is
+                  the name on the option; the company and code sit underneath,
+                  which is what tells two people of the same name apart. */}
+              <SearchSelect
                 id="s-lead"
-                className="select"
-                required
                 value={schedForm.leadId}
-                onChange={(e) => setSchedForm({ ...schedForm, leadId: e.target.value })}
-              >
-                <option value="" disabled>
-                  Select a lead…
-                </option>
-                {openLeads.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.code ? `${l.code} — ` : ''}
-                    {l.company ?? l.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(leadId) => setSchedForm({ ...schedForm, leadId })}
+                placeholder="Select a lead…"
+                searchPlaceholder="Search by name, company or code…"
+                emptyText="No open lead matches that."
+                options={openLeads.map((l) => ({
+                  value: l.id,
+                  label: l.name,
+                  hint: [l.company, l.code].filter(Boolean).join(' · '),
+                  keywords: [l.phone ?? '', l.email ?? ''].join(' '),
+                }))}
+              />
             </div>
           )}
           <div className="form-grid-2">
@@ -1106,6 +1119,24 @@ export function FollowUpsPage() {
         onUpdated={(item) => {
           replaceLead(item);
           setDetailLead(item);
+        }}
+        onWin={
+          canCreateProject
+            ? (l) => {
+              setDetailLead(null);
+              setWinning(l);
+            }
+            : undefined
+        }
+      />
+
+      <NewProjectDrawer
+        open={!!winning}
+        lead={winning}
+        onClose={() => setWinning(null)}
+        onCreated={() => {
+          setWinning(null);
+          void load();
         }}
       />
 

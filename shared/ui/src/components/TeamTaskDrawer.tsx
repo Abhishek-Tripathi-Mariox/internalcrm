@@ -4,6 +4,7 @@ import { priorityLabel, taskStatusLabel } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
 import { Drawer } from './Drawer';
 import { useToast } from './Toast';
+import { TaskHistory } from './TaskHistory';
 
 const EMPTY = {
   title: '',
@@ -13,6 +14,7 @@ const EMPTY = {
   assigneeId: '',
   allocatedHours: '',
   dueDate: '',
+  dueDateReason: '',
   status: 'TODO',
   priority: 'MEDIUM',
 };
@@ -47,6 +49,10 @@ export function TeamTaskDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Compared as days: the stored value carries a time, the input does not.
+  const dueMoved =
+    !!task && (form.dueDate || '') !== (task.dueDate?.slice(0, 10) ?? '');
+
   useEffect(() => {
     if (!open) return;
     setForm(
@@ -59,6 +65,7 @@ export function TeamTaskDrawer({
             assigneeId: task.assignee?.id ?? '',
             allocatedHours: task.allocatedHours > 0 ? String(task.allocatedHours) : '',
             dueDate: task.dueDate ? task.dueDate.slice(0, 10) : '',
+            dueDateReason: '',
             status: task.status,
             priority: task.priority,
           }
@@ -96,6 +103,7 @@ export function TeamTaskDrawer({
             description: form.description || null,
             assigneeId: form.assigneeId || null,
             dueDate: form.dueDate ? new Date(form.dueDate).toISOString() : null,
+            dueDateReason: dueMoved ? form.dueDateReason.trim() : undefined,
           })
         : await api.post<{ item: TaskDto }>('/my/team/tasks', {
             ...payload,
@@ -280,7 +288,36 @@ export function TeamTaskDrawer({
             />
           </div>
         </div>
+        {/* A deadline that slips without a stated reason is the one nobody can
+            account for later. Asked for only when it actually moves. */}
+        {dueMoved && (
+          <div className="field">
+            <label htmlFor="tt-due-why">Why is the due date changing?</label>
+            <input
+              id="tt-due-why"
+              className="input"
+              required
+              minLength={3}
+              maxLength={300}
+              placeholder="e.g. client pushed the review by a week"
+              value={form.dueDateReason}
+              onChange={(e) => setForm({ ...form, dueDateReason: e.target.value })}
+            />
+            <span className="hint">It is recorded in the task's history.</span>
+          </div>
+        )}
       </form>
+      {/* Last, after the details: history is what you scroll to,
+          not what you land on. Only an existing task has one. */}
+      {task && (
+        <>
+          <div className="divider" />
+          <div className="field">
+            <label>Activity</label>
+            <TaskHistory taskId={task.id} />
+          </div>
+        </>
+      )}
     </Drawer>
   );
 }

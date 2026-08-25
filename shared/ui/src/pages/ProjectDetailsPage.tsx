@@ -22,12 +22,14 @@ import {
   formatINR,
   formatRelativeDateTime,
   initials,
+  milestoneLabel,
   taskStatusLabel,
 } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
 import { usePortal } from '../auth';
 import { Avatar } from '../components/Avatar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Drawer } from '../components/Drawer';
 import { FilePreview } from '../components/FilePreview';
 import { useTaskOptions } from '../taskOptions';
 import { KanbanBoard } from '../components/KanbanBoard';
@@ -233,7 +235,17 @@ export function ProjectDetailsPage() {
 
   const [msBusy, setMsBusy] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [previewDoc, setPreviewDoc] = useState<ProjectDocumentDto | null>(null);
+  // A file waiting on its heading. "scan_002.pdf" names nothing, so the
+  // upload is not sent until somebody says what the document is.
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [docLabel, setDocLabel] = useState('');
+  // The preview only needs a name, a url and a size; typing it as a whole
+  // document forced callers to fabricate the rest.
+  const [previewDoc, setPreviewDoc] = useState<{
+    name: string;
+    url: string;
+    size: number;
+  } | null>(null);
   const [deletingDoc, setDeletingDoc] = useState<ProjectDocumentDto | null>(null);
   const [docBusy, setDocBusy] = useState(false);
   const [activity, setActivity] = useState<Paginated<ProjectActivityDto> | null>(null);
@@ -281,7 +293,7 @@ export function ProjectDetailsPage() {
       .catch(() => setTime(null));
   }, [tab, id, timePageNo]);
 
-  const uploadDocument = async (file: File) => {
+  const uploadDocument = async (file: File, label: string) => {
     if (!project) return;
     if (file.size > 10 * 1024 * 1024) {
       toast('error', 'File is too large — the limit is 10 MB.');
@@ -297,6 +309,7 @@ export function ProjectDetailsPage() {
       });
       const res = await api.post<{ item: ProjectDto }>(`/projects/${project.id}/documents`, {
         name: file.name,
+        label,
         url,
         size: file.size,
       });
@@ -1125,7 +1138,11 @@ export function ProjectDetailsPage() {
                       )}
                       {w.currentTask?.milestoneName && (
                         <div className="cell-sub" style={{ marginTop: 3 }}>
-                          Milestone: {w.currentTask.milestoneName}
+                          Milestone:{" "}
+                          {milestoneLabel(
+                            w.currentTask.milestoneName,
+                            w.currentTask.milestoneHours,
+                          )}
                         </div>
                       )}
                     </div>
@@ -1186,7 +1203,9 @@ export function ProjectDetailsPage() {
                       </td>
                       <td>
                         {t.milestoneName ? (
-                          <span className="tag">{t.milestoneName}</span>
+                          <span className="tag">
+                            {milestoneLabel(t.milestoneName, t.milestoneHours)}
+                          </span>
                         ) : (
                           <span className="muted">—</span>
                         )}
@@ -1243,7 +1262,69 @@ export function ProjectDetailsPage() {
       )}
 
       {tab === 'documents' && (
+        <>
+        {/* Files that arrived with the deal. Read-only: they belong to the
+            lead, and a copy here would drift from it. */}
+        {project.lead && (
+          <div className="card" style={{ marginBottom: 'var(--space-4)' }}>
+            <div className="card-title">
+              <span className="row" style={{ gap: 8 }}>
+                <Icon name="file" size={17} /> Original documents
+                <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>
+                  · from {project.lead?.code ?? 'the lead'}
+                </span>
+              </span>
+            </div>
+            {project.leadDocuments.length === 0 && (
+              <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                Nothing was attached to {project.lead?.code ?? 'the lead'}.
+              </p>
+            )}
+            {project.leadDocuments.map((d) => (
+              <div key={d.id} className="list-row">
+                <Icon name="file" size={16} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="cell-main">{d.name}</div>
+                  <div className="cell-sub">
+                    {d.source} · {formatDate(d.createdAt)}
+                  </div>
+                </div>
+                <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Preview"
+                    aria-label={`Preview ${d.name}`}
+                    onClick={() =>
+                      setPreviewDoc({ name: d.name, url: d.url, size: 0 })
+                    }
+                  >
+                    <Icon name="eye" size={16} />
+                  </button>
+                  <a
+                    className="icon-btn"
+                    href={d.url}
+                    download={d.name}
+                    title="Download"
+                    aria-label={`Download ${d.name}`}
+                  >
+                    <Icon name="download" size={16} />
+                  </a>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="table-card">
+          <div className="card-title">
+            <span className="row" style={{ gap: 8 }}>
+              <Icon name="file" size={17} /> Other documents
+              <span className="muted" style={{ fontWeight: 400, fontSize: 13 }}>
+                · uploaded by the team
+              </span>
+            </span>
+          </div>
           <div className="table-toolbar" style={{ justifyContent: 'space-between' }}>
             <span className="muted" style={{ fontSize: 13 }}>
               Contracts, specs, designs — any file type, up to 10 MB.
@@ -1263,15 +1344,18 @@ export function ProjectDetailsPage() {
               style={{ display: 'none' }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) uploadDocument(f);
+                if (f) {
+                  setPendingFile(f);
+                  setDocLabel('');
+                }
               }}
             />
           </div>
           {project.documents.length === 0 ? (
             <EmptyState
               icon="file"
-              title="No documents yet"
-              message='Attach project files with "Upload Document" — the team sees them here.'
+              title="Nothing uploaded yet"
+              message='Attach project files with "Upload Document" — the team sees them here. Files that came with the deal sit above, on the lead.'
             />
           ) : (
             <>
@@ -1280,6 +1364,7 @@ export function ProjectDetailsPage() {
                 <thead>
                   <tr>
                     <th>Document</th>
+                    <th>File</th>
                     <th>Size</th>
                     <th>Uploaded by</th>
                     <th>Date</th>
@@ -1304,11 +1389,20 @@ export function ProjectDetailsPage() {
                             textAlign: 'left',
                           }}
                           title="Preview"
-                          onClick={() => setPreviewDoc(d)}
+                          onClick={() =>
+                            setPreviewDoc({ name: d.name, url: d.url, size: d.size })
+                          }
                         >
                           <Icon name="file" size={16} />
-                          <span className="cell-main">{d.name}</span>
+                          {/* The heading leads: it says which document this
+                              is, which the filename usually does not. */}
+                          <span className="cell-main">
+                            {d.label ?? d.name}
+                          </span>
                         </button>
+                      </td>
+                      <td className="muted" style={{ fontSize: 12.5 }}>
+                        {d.label ? d.name : '—'}
                       </td>
                       <td>{d.size > 0 ? formatBytes(d.size) : '—'}</td>
                       <td>
@@ -1368,6 +1462,7 @@ export function ProjectDetailsPage() {
             </>
           )}
         </div>
+        </>
       )}
 
       {tab === 'activity' && (
@@ -1471,32 +1566,40 @@ export function ProjectDetailsPage() {
           ) : (
             <>
               <div className="card">
-                <div className="hb-row">
-                  <div className="hb-cell">
-                    <div className="hb-label">Hours logged</div>
-                    <div className="hb-value blue">{formatHours(time.loggedHours)}h</div>
+                {/* summary-box, not the header's hb-* classes: those are
+                    scoped under .hours-box, so outside it they styled nothing
+                    and the figures fell into a plain list. */}
+                <div className="summary-boxes">
+                  <div className="summary-box">
+                    <div className="sb-value">{formatHours(time.loggedHours)}h</div>
+                    <div className="sb-label">Hours logged</div>
                   </div>
-                  <div className="hb-cell">
-                    <div className="hb-label">Of budget</div>
-                    <div className="hb-value">{formatHours(time.totalHours)}h</div>
+                  <div className="summary-box">
+                    <div className="sb-value">{formatHours(time.totalHours)}h</div>
+                    <div className="sb-label">Of budget</div>
                   </div>
-                  <div className="hb-cell">
-                    <div className="hb-label">People</div>
-                    <div className="hb-value">{time.byPerson.length}</div>
-                  </div>
-                  <div className="hb-cell">
-                    <div className="hb-label">Entries</div>
-                    <div className="hb-value">{time.entryCount}</div>
-                  </div>
-                  <div className="hb-cell">
-                    <div className="hb-label">Period</div>
-                    <div className="hb-value" style={{ fontSize: 15 }}>
-                      {time.firstDate === time.lastDate
-                        ? formatDate(time.firstDate!)
-                        : `${formatDate(time.firstDate!)} — ${formatDate(time.lastDate!)}`}
+                  <div className="summary-box">
+                    <div className="sb-value">
+                      {time.totalHours > 0
+                        ? `${Math.round((time.loggedHours / time.totalHours) * 100)}%`
+                        : '—'}
                     </div>
+                    <div className="sb-label">Budget used</div>
+                  </div>
+                  <div className="summary-box">
+                    <div className="sb-value">{time.byPerson.length}</div>
+                    <div className="sb-label">People</div>
+                  </div>
+                  <div className="summary-box">
+                    <div className="sb-value">{time.entryCount}</div>
+                    <div className="sb-label">Entries</div>
                   </div>
                 </div>
+                <p className="cell-sub" style={{ marginTop: -4 }}>
+                  {time.firstDate === time.lastDate
+                    ? `All on ${formatDate(time.firstDate!)}`
+                    : `${formatDate(time.firstDate!)} — ${formatDate(time.lastDate!)}`}
+                </p>
                 {/* The header counter and the logged total can disagree; saying
                     so beats showing a smaller number with no explanation. */}
                 {Math.abs(time.recordedHours - time.loggedHours) > 0.01 && (
@@ -1647,6 +1750,55 @@ export function ProjectDetailsPage() {
           refreshProject();
         }}
       />
+
+      {/* A file is not uploaded until somebody says what it is. */}
+      <Drawer
+        open={!!pendingFile}
+        title="What is this document?"
+        onClose={() => setPendingFile(null)}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setPendingFile(null)}
+              disabled={uploading}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={uploading || docLabel.trim().length < 2}
+              onClick={() => {
+                const file = pendingFile;
+                const label = docLabel.trim();
+                setPendingFile(null);
+                if (file) void uploadDocument(file, label);
+              }}
+            >
+              {uploading ? 'Uploading…' : 'Upload'}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <label htmlFor="doc-label">Heading</label>
+          <input
+            id="doc-label"
+            className="input"
+            autoFocus
+            minLength={2}
+            maxLength={80}
+            placeholder="e.g. Signed SOW, Requirement doc, Design handover"
+            value={docLabel}
+            onChange={(e) => setDocLabel(e.target.value)}
+          />
+          <span className="hint">
+            {pendingFile?.name} · {pendingFile ? formatBytes(pendingFile.size) : ''}
+          </span>
+        </div>
+      </Drawer>
 
       {previewDoc && (
         <FilePreview

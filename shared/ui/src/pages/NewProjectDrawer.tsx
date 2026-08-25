@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type {
+  ConvertibleLeadDto,
   CreateProjectInput,
-  DepartmentDto,
+  LeadDto,
   ProjectDto,
   UserDto,
 } from '../../../types/src/index';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
 import { Drawer } from '../components/Drawer';
+import { SearchSelect } from '../components/SearchSelect';
 import { useToast } from '../components/Toast';
 import { Icon } from '../icons';
 import { groupByLeadTeam, memberOptionLabel } from '../components/memberOption';
@@ -40,23 +42,37 @@ export function NewProjectDrawer({
   open,
   onClose,
   onCreated,
+  /**
+   * Converting a won deal. The client's name and contact then come from the
+   * lead rather than being retyped — retyped names are how two records of one
+   * client start — and saving marks the lead won.
+   */
+  lead,
 }: {
   open: boolean;
   onClose: () => void;
   onCreated: (project: ProjectDto) => void;
+  lead?: LeadDto | null;
 }) {
   const { user } = useAuth();
   const { toast } = useToast();
   const isCeo = user?.role === 'SUPER_ADMIN';
   const nextKey = useRef(1);
 
-  const [departments, setDepartments] = useState<DepartmentDto[]>([]);
+  // Where the project will be delivered, and who is on that team. Both come
+  // from the server in one answer: whoever fills this form has to be able to
+  // staff it, and a sales manager cannot list another department's people.
+  const [delivery, setDelivery] = useState<{ id: string; name: string } | null>(null);
+  // Leads still available to convert. A project usually comes from one; the
+  // internal ones (an HR portal, a rebrand) do not, hence the explicit
+  // "no lead" choice rather than a blank that could mean either.
+  const [convertible, setConvertible] = useState<ConvertibleLeadDto[]>([]);
+  const [pickedLeadId, setPickedLeadId] = useState('');
   const [members, setMembers] = useState<UserDto[]>([]);
   const [form, setForm] = useState({
     name: '',
     clientName: '',
     techStack: '',
-    departmentId: '',
     managerId: '',
     teamLeadId: '',
     totalHours: '',
@@ -74,7 +90,6 @@ export function NewProjectDrawer({
       name: '',
       clientName: '',
       techStack: '',
-      departmentId: isCeo ? '' : (user?.department?.id ?? ''),
       managerId: '',
       teamLeadId: '',
       totalHours: '',
@@ -84,44 +99,60 @@ export function NewProjectDrawer({
     });
     // Every project starts with one milestone block ready to fill in.
     setMilestones([{ key: nextKey.current++, name: '', hours: '', team: [] }]);
+    if (lead) {
+      // A starting point, not a decision: every field stays editable.
+      setForm((f) => ({
+        ...f,
+        name: lead.dealTitle ?? `${lead.company ?? lead.name} project`,
+        clientName: lead.company ?? lead.name,
+        value: lead.value ? String(lead.value) : '',
+      }));
+    }
     setError(null);
-    if (isCeo) {
-      api
-        .get<{ items: DepartmentDto[] }>('/departments')
-        .then((r) => setDepartments(r.items))
-        .catch(() => setDepartments([]));
-      setMembers([]);
+    setPickedLeadId(lead?.id ?? '');
+    api
+      .get<{ item: { id: string; name: string; members: UserDto[] } }>(
+        '/projects/delivery-context',
+      )
+      .then((r) => {
+        setDelivery({ id: r.item.id, name: r.item.name });
+        setMembers(r.item.members);
+      })
+      .catch(() => {
+        setDelivery(null);
+        setMembers([]);
+      });
+    if (lead) {
+      // Opened from the pipeline: the lead is already decided.
+      setConvertible([]);
     } else {
       api
-        .get<{ items: UserDto[] }>('/employees')
-        .then((r) => setMembers(r.items))
-        .catch(() => setMembers([]));
+        .get<{ items: ConvertibleLeadDto[] }>('/leads/convertible')
+        .then((r) => setConvertible(r.items))
+        .catch(() => setConvertible([]));
     }
-  }, [open, isCeo, user?.department?.id]);
+  }, [open, lead?.id]);
 
-  // CEO: reload member options when the department changes.
+  const picked = convertible.find((l) => l.id === pickedLeadId) ?? null;
+
+  // Picking a lead fills the obvious fields — a starting point, not a
+  // decision: every one of them stays editable.
   useEffect(() => {
-    if (!open || !isCeo) return;
-    if (!form.departmentId) {
-      setMembers([]);
-      return;
-    }
-    api
-      .get<{ items: UserDto[] }>(`/employees?departmentId=${form.departmentId}`)
-      .then((r) => setMembers(r.items))
-      .catch(() => setMembers([]));
-    // Clear selections that belonged to the previous department.
-    setForm((f) => ({ ...f, managerId: '', teamLeadId: '' }));
-    setMilestones((ms) => ms.map((m) => ({ ...m, team: [] })));
-  }, [form.departmentId, open, isCeo]);
+    if (!picked) return;
+    setForm((f) => ({
+      ...f,
+      name: f.name || picked.dealTitle || `${picked.company ?? picked.name} project`,
+      value: f.value || (picked.value ? String(picked.value) : ''),
+    }));
+  }, [picked]);
 
   const managers = useMemo(() => members.filter((m) => m.role === 'MANAGER'), [members]);
   const teamLeads = useMemo(() => members.filter((m) => m.role === 'TEAM_LEAD'), [members]);
 
   /**
-   * Everyone in the department can hold hours — a project often needs someone
-   * from outside the lead's own team. Picking a lead only sorts their people
-   * to the top, it never takes anyone away.
+   * Everyone on the delivery team can hold hours — a project often needs
+   * someone from outside the lead's own team. Picking a lead only sorts their
+   * people to the top, it never takes anyone away.
    */
   const memberGroups = useMemo(
     () => groupByLeadTeam(members, form.teamLeadId),
@@ -173,7 +204,7 @@ export function NewProjectDrawer({
     !saving &&
     form.name.trim().length >= 2 &&
     totalHours > 0 &&
-    (!isCeo || !!form.departmentId) &&
+    !!delivery &&
     !overAllocated &&
     !anyMilestoneOver;
 
@@ -187,7 +218,7 @@ export function NewProjectDrawer({
         name: form.name.trim(),
         clientName: form.clientName.trim() || undefined,
         techStack: form.techStack.trim() || undefined,
-        departmentId: isCeo ? form.departmentId : undefined,
+        leadId: lead?.id ?? (pickedLeadId || undefined),
         managerId: isCeo ? form.managerId || undefined : undefined,
         teamLeadId: form.teamLeadId || undefined,
         totalHours,
@@ -219,7 +250,7 @@ export function NewProjectDrawer({
   return (
     <Drawer
       open={open}
-      title="New Project"
+      title={lead ? `Win ${lead.company ?? lead.name}` : 'New Project'}
       onClose={onClose}
       wide
       footer={
@@ -234,12 +265,25 @@ export function NewProjectDrawer({
             Cancel
           </button>
           <button type="submit" form="new-project-form" className="btn btn-primary" disabled={!canSubmit}>
-            {saving ? 'Creating…' : 'Create Project'}
+            {saving
+              ? 'Creating…'
+              : lead
+                ? 'Create project & mark won'
+                : 'Create Project'}
           </button>
         </>
       }
     >
       <form id="new-project-form" onSubmit={submit}>
+        {lead && (
+          <div className="form-note" role="note">
+            <Icon name="check" size={16} />
+            <span>
+              Saving this creates the project and marks {lead.code ?? 'the lead'} as
+              won. A deal is not won until there is something to deliver.
+            </span>
+          </div>
+        )}
         {error && (
           <div className="form-error" role="alert">
             {error}
@@ -264,40 +308,67 @@ export function NewProjectDrawer({
         <div className="form-grid-2">
           <div className="field">
             <label htmlFor="np-client">Client</label>
-            <input
-              id="np-client"
-              className="input"
-              placeholder="e.g. Nexus Corp"
-              value={form.clientName}
-              onChange={(e) => setForm({ ...form, clientName: e.target.value })}
-            />
+            {lead ? (
+              // Opened from the pipeline: the lead is already decided, and the
+              // client comes from it. Retyping a client is how one client ends
+              // up as two records.
+              <>
+                <input
+                  id="np-client"
+                  className="input"
+                  value={lead.company ?? lead.name}
+                  readOnly
+                  disabled
+                />
+                <span className="hint">
+                  From {lead.code ?? 'the lead'} — contact {lead.name}
+                  {lead.phone ? ` · ${lead.phone}` : ''}
+                </span>
+              </>
+            ) : (
+              <>
+                <SearchSelect
+                  id="np-client"
+                  value={pickedLeadId}
+                  onChange={setPickedLeadId}
+                  placeholder="Pick the lead this came from…"
+                  searchPlaceholder="Search leads by company, contact or code…"
+                  emptyText="No open lead matches that."
+                  options={[
+                    { value: '', label: 'No lead — internal project' },
+                    ...convertible.map((l) => ({
+                      value: l.id,
+                      label: l.company ?? l.name,
+                      hint: [l.code, l.name, l.ownerName].filter(Boolean).join(' · '),
+                      keywords: [l.phone ?? '', l.email ?? '', l.dealTitle ?? ''].join(' '),
+                    })),
+                  ]}
+                />
+                {picked ? (
+                  <span className="hint">
+                    Saving marks {picked.code ?? 'this lead'} won. Contact{' '}
+                    {picked.name}
+                    {picked.phone ? ` · ${picked.phone}` : ''}
+                  </span>
+                ) : (
+                  <input
+                    className="input"
+                    style={{ marginTop: 8 }}
+                    placeholder="Client name (optional)"
+                    value={form.clientName}
+                    onChange={(e) => setForm({ ...form, clientName: e.target.value })}
+                  />
+                )}
+              </>
+            )}
           </div>
-          {isCeo ? (
-            <div className="field">
-              <label htmlFor="np-dept">Department</label>
-              <select
-                id="np-dept"
-                className="select"
-                required
-                value={form.departmentId}
-                onChange={(e) => setForm({ ...form, departmentId: e.target.value })}
-              >
-                <option value="" disabled>
-                  Select…
-                </option>
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div className="field">
-              <label>Department</label>
-              <input className="input" value={user?.department?.name ?? ''} disabled />
-            </div>
-          )}
+          {/* Not a question: a project is delivery work, and the server says
+              which team delivers. Shown so nobody has to guess whose names
+              the pickers below are offering. */}
+          <div className="field">
+            <label>Delivered by</label>
+            <input className="input" value={delivery?.name ?? '…'} disabled />
+          </div>
         </div>
         <div className="field">
           <label htmlFor="np-stack">Tech stack (optional, comma separated)</label>
@@ -317,7 +388,6 @@ export function NewProjectDrawer({
               className="select"
               value={form.managerId}
               onChange={(e) => setForm({ ...form, managerId: e.target.value })}
-              disabled={!form.departmentId}
             >
               <option value="">No manager assigned</option>
               {managers.map((m) => (
@@ -338,7 +408,6 @@ export function NewProjectDrawer({
             className="select"
             value={form.teamLeadId}
             onChange={(e) => setForm({ ...form, teamLeadId: e.target.value })}
-            disabled={isCeo && !form.departmentId}
           >
             <option value="">No team lead — anyone in the department</option>
             {teamLeads.map((tl) => (
@@ -349,13 +418,11 @@ export function NewProjectDrawer({
             ))}
           </select>
           <span className="hint">
-            {isCeo && !form.departmentId
-              ? 'Pick a department first.'
-              : teamLeads.length === 0
-                ? 'No team lead in this department yet.'
-                : form.teamLeadId
-                  ? 'Their team is listed first below — anyone else in the department can still be allocated hours.'
-                  : 'Pick one to sort their people to the top of the milestone team lists.'}
+            {teamLeads.length === 0
+              ? `No team lead in ${delivery?.name ?? 'the delivery team'} yet.`
+              : form.teamLeadId
+                ? 'Their team is listed first below — anyone else can still be allocated hours.'
+                : 'Pick one to sort their people to the top of the milestone team lists.'}
           </span>
         </div>
 

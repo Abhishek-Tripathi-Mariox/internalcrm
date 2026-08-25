@@ -3,6 +3,7 @@ import type { TaskAttachmentDto, TaskDto } from "../../../types/src/index";
 import {
   formatDate,
   formatDateTime,
+  milestoneLabel,
   taskStatusLabel,
 } from "../../../utils/src/index";
 import { api, ApiError } from "../api";
@@ -13,6 +14,7 @@ import { Drawer } from "./Drawer";
 import { FilePreview } from "./FilePreview";
 import { PriorityChip, Tag, TaskStatusChip } from "./chips";
 import { Icon } from "../icons";
+import { TaskHistory } from "./TaskHistory";
 
 function fmtBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
@@ -251,7 +253,13 @@ export function TaskDetailDrawer({
             )}
           </dd>
           <dt>Milestone</dt>
-          <dd>{task.milestoneName ?? <span className="muted">—</span>}</dd>
+          <dd>
+            {task.milestoneName ? (
+              milestoneLabel(task.milestoneName, task.milestoneHours)
+            ) : (
+              <span className="muted">—</span>
+            )}
+          </dd>
           <dt>Department</dt>
           <dd>{task.departmentName}</dd>
           <dt>Assignee</dt>
@@ -488,6 +496,13 @@ export function TaskDetailDrawer({
               </span>
             )
           )}
+        </div>
+        {/* Last, after the details and the files: history is what you
+            scroll to, not what you land on. */}
+        <div className="divider" />
+        <div className="field">
+          <label>Activity</label>
+          <TaskHistory taskId={task.id} />
         </div>
       </Drawer>
 

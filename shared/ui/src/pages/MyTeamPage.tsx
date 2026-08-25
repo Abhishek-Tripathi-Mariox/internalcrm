@@ -7,6 +7,7 @@ import {
 } from "../../../types/src/index";
 import {
   formatDate,
+  milestoneLabel,
   priorityLabel,
   taskStatusLabel,
 } from "../../../utils/src/index";
@@ -445,7 +446,8 @@ export function MyTeamPage() {
                           <div className="cell-main">{t.title}</div>
                           <div className="cell-sub">
                             {t.projectName ?? "No project"}
-                            {t.milestoneName && ` · ${t.milestoneName}`}
+                            {t.milestoneName &&
+                              ` · ${milestoneLabel(t.milestoneName, t.milestoneHours)}`}
                           </div>
                         </td>
                         <td>

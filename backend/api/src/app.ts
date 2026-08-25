@@ -16,6 +16,7 @@ import { passwordRequestsRouter } from './routes/passwordRequests';
 import { projectsRouter } from './routes/projects';
 import { searchRouter } from './routes/search';
 import { taskOptionsRouter } from './routes/taskOptions';
+import { taskActivityRouter } from './routes/taskActivity';
 import { tasksRouter } from './routes/tasks';
 import { workdayRouter } from './routes/workday';
 
@@ -48,6 +49,7 @@ app.use('/api/my', myRouter);
 app.use('/api/notifications', notificationsRouter);
 app.use('/api/password-requests', passwordRequestsRouter);
 app.use('/api/projects', projectsRouter);
+app.use('/api/tasks', taskActivityRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/task-options', taskOptionsRouter);
 app.use('/api/search', searchRouter);

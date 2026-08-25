@@ -32,7 +32,7 @@ const TERMINAL_STAGES = ['WON', 'LOST'];
  * Exported so the dashboard can order its pipeline by the same stage list the
  * pipeline board uses — two orderings would drift apart.
  */
-export async function getLeadOptions(): Promise<LeadOptionsDto> {
+export async function getLeadOptions(): Promise<Omit<LeadOptionsDto, 'departmentId'>> {
   const custom = await prisma.leadOption.findMany({ orderBy: { createdAt: 'asc' } });
   const customSources = custom.filter((o) => o.kind === 'SOURCE').map((o) => o.value);
   const customStages = custom.filter((o) => o.kind === 'STAGE').map((o) => o.value);
@@ -77,6 +77,8 @@ leadsRouter.use(authenticate);
 const leadInclude = {
   department: { select: { id: true, name: true } },
   assignee: { select: { id: true, name: true } },
+  createdBy: { select: { id: true, name: true } },
+  project: { select: { id: true, name: true, code: true } },
   activities: {
     orderBy: { occurredAt: 'desc' as const },
     take: 30,
@@ -114,6 +116,8 @@ interface LeadRecord {
   createdAt: Date;
   department: { id: string; name: string };
   assignee: { id: string; name: string } | null;
+  createdBy: { id: string; name: string } | null;
+  project: { id: string; name: string; code: string | null } | null;
   activities: Array<{
     id: string;
     type: string;
@@ -186,6 +190,8 @@ function toLeadDto(lead: LeadRecord): LeadDto {
     departmentId: lead.departmentId,
     departmentName: lead.department.name,
     assignee: lead.assignee,
+    createdBy: lead.createdBy,
+    project: lead.project,
     lastNote,
     lastActivityAt: lastActivityAt?.toISOString() ?? null,
     activities: lead.activities.map((a) => ({
@@ -213,6 +219,40 @@ function toLeadDto(lead: LeadRecord): LeadDto {
     })),
     createdAt: lead.createdAt.toISOString(),
   };
+}
+
+/**
+ * The comparable form of a phone number: digits only, last ten when longer.
+ *
+ * "+91 98100 11111", "098100 11111" and "9810011111" are the same person
+ * writing their number three ways — treating them as three leads is how a
+ * pipeline fills up with the same company three times.
+ */
+function phoneKeyOf(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
+/**
+ * Refuses a second lead for a number that already has one, naming the lead
+ * that holds it — being told "already exists" without being told *where* just
+ * moves the search to someone else.
+ */
+async function assertPhoneFree(phone: string, exceptLeadId?: string): Promise<string> {
+  const key = phoneKeyOf(phone);
+  if (!key) return key;
+  const existing = await prisma.lead.findFirst({
+    where: { phoneKey: key, ...(exceptLeadId ? { id: { not: exceptLeadId } } : {}) },
+    select: { code: true, name: true, company: true, assignee: { select: { name: true } } },
+  });
+  if (existing) {
+    const who = existing.company ?? existing.name;
+    const owner = existing.assignee ? ` (${existing.assignee.name})` : '';
+    throw validationError(
+      `That mobile number already belongs to ${existing.code ?? 'an existing lead'} — ${who}${owner}. Open that lead instead of creating a second one.`,
+    );
+  }
+  return key;
 }
 
 async function nextLeadCode(): Promise<string> {
@@ -284,6 +324,30 @@ async function loadScopedLead(user: AuthUser, leadId: string, mode: 'read' | 'wr
   return lead;
 }
 
+const SALES_DEPARTMENT = 'Sales';
+
+/**
+ * Which department a new lead belongs to.
+ *
+ * The form no longer asks: a lead is sales pipeline work by definition. Anyone
+ * who has a department creates in their own — that keeps a marketing team
+ * running its own pipeline working. The CEO belongs to no department, so their
+ * leads land in the sales one.
+ */
+async function resolveLeadDepartment(user: AuthUser): Promise<string> {
+  if (user.departmentId) return user.departmentId;
+  const sales = await prisma.department.findUnique({
+    where: { name: SALES_DEPARTMENT },
+    select: { id: true },
+  });
+  if (!sales) {
+    throw validationError(
+      `No "${SALES_DEPARTMENT}" department exists yet — create it before adding leads.`,
+    );
+  }
+  return sales.id;
+}
+
 async function validateAssignee(
   user: AuthUser,
   departmentId: string,
@@ -300,10 +364,24 @@ async function validateAssignee(
   }
 }
 
+/**
+ * The vocabulary plus the department a lead created by *this* caller would
+ * land in. The form no longer asks for a department, but it still needs to
+ * know whose names to offer as owner — and that has to be the same answer the
+ * create handler will use, so both come from resolveLeadDepartment.
+ */
+async function leadOptionsFor(user: AuthUser): Promise<LeadOptionsDto> {
+  const [options, departmentId] = await Promise.all([
+    getLeadOptions(),
+    resolveLeadDepartment(user),
+  ]);
+  return { ...options, departmentId };
+}
+
 leadsRouter.get(
   '/options',
-  asyncHandler(async (_req, res) => {
-    res.json(await getLeadOptions());
+  asyncHandler(async (req, res) => {
+    res.json(await leadOptionsFor(req.user!));
   }),
 );
 
@@ -332,7 +410,56 @@ leadsRouter.post(
       entityLabel: `${body.kind === 'SOURCE' ? 'Source' : 'Stage'} added: ${body.value}`,
       newValue: { kind: body.kind, value: body.value },
     });
-    res.status(201).json(await getLeadOptions());
+    res.status(201).json(await leadOptionsFor(req.user!));
+  }),
+);
+
+/**
+ * Leads that can still become a project: open, and not already converted.
+ *
+ * Deliberately not department-scoped like the rest of the lead routes. A deal
+ * is won by Sales and delivered by whoever builds it, so a technology manager
+ * creating the project has to be able to name the lead it came from. It is
+ * limited to whoever can create a project, and carries only what the picker
+ * needs — no notes, no activity, no value of anyone else's pipeline.
+ */
+leadsRouter.get(
+  '/convertible',
+  requireRole('SUPER_ADMIN', 'MANAGER'),
+  asyncHandler(async (_req, res) => {
+    const leads = await prisma.lead.findMany({
+      where: { stage: { not: 'LOST' }, project: null },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        company: true,
+        stage: true,
+        value: true,
+        phone: true,
+        email: true,
+        dealTitle: true,
+        department: { select: { name: true } },
+        assignee: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+    });
+    res.json({
+      items: leads.map((l) => ({
+        id: l.id,
+        code: l.code,
+        name: l.name,
+        company: l.company,
+        dealTitle: l.dealTitle,
+        stage: l.stage,
+        value: l.value,
+        phone: l.phone,
+        email: l.email,
+        departmentName: l.department.name,
+        ownerName: l.assignee?.name ?? null,
+      })),
+    });
   }),
 );
 
@@ -431,7 +558,6 @@ const createSchema = z.object({
   attachmentUrl: z.string().regex(ATTACHMENT_RE).max(15_000_000).optional(),
   nextFollowUp: z.string().datetime().optional(),
   assigneeId: z.string().optional(),
-  departmentId: z.string().optional(),
 });
 
 leadsRouter.post(
@@ -440,27 +566,28 @@ leadsRouter.post(
     const user = req.user!;
     const body = parseBody(createSchema, req.body);
 
-    let departmentId: string;
-    if (user.role === 'SUPER_ADMIN') {
-      if (!body.departmentId) throw validationError('departmentId is required.');
-      const dept = await prisma.department.findUnique({ where: { id: body.departmentId } });
-      if (!dept) throw validationError('Department does not exist.');
-      departmentId = dept.id;
-    } else {
-      if (body.departmentId && body.departmentId !== user.departmentId) {
-        throw forbidden('You can only create leads in your own department.');
-      }
-      departmentId = resolveDepartmentScope(user)!;
-    }
+    // Leads live in the sales pipeline, so the department is not a question the
+    // person filling the form should be asked. Somebody inside sales creates it
+    // in their own department; the CEO, who sits outside every department,
+    // creates it in the sales one.
+    const departmentId = await resolveLeadDepartment(user);
 
-    // Employees always own the leads they create.
+    // Employees and leads always own what they enter. For anyone else the
+    // creator is the default owner — the common case is "I took this call" —
+    // but they may hand it to someone else in the same breath.
     const assigneeId =
       user.role === 'EMPLOYEE' || user.role === 'TEAM_LEAD'
         ? user.id
-        : (body.assigneeId ?? null);
+        : body.assigneeId !== undefined
+          ? body.assigneeId
+          : user.departmentId === departmentId
+            ? user.id
+            : null;
     await validateAssignee(user, departmentId, assigneeId);
     await assertValidVocabulary(body.source, body.stage);
     assertLostReason(body.stage, body.lostReason);
+
+    const phoneKey = await assertPhoneFree(body.phone);
 
     const code = await nextLeadCode();
     const created = await prisma.lead.create({
@@ -481,8 +608,10 @@ leadsRouter.post(
         attachmentName: body.attachmentName ?? null,
         attachmentUrl: body.attachmentUrl ?? null,
         nextFollowUp: body.nextFollowUp ? new Date(body.nextFollowUp) : null,
+        phoneKey,
         departmentId,
         assigneeId,
+        createdById: user.id,
         // The form's "Next Follow-up" is a real scheduled follow-up, so it
         // shows up in the Follow-up work queue alongside manually added ones.
         followUps: body.nextFollowUp
@@ -555,6 +684,20 @@ leadsRouter.patch(
     await validateAssignee(user, lead.departmentId, effectiveAssigneeId);
     await assertValidVocabulary(body.source, body.stage);
 
+    // Changing the number has to clear the same bar as entering one.
+    const phoneKey =
+      body.phone !== undefined && phoneKeyOf(body.phone) !== (lead.phoneKey ?? '')
+        ? await assertPhoneFree(body.phone, lead.id)
+        : lead.phoneKey;
+
+    // A deal is not won until there is a project to deliver. Letting the stage
+    // move on its own is how a pipeline fills with wins nobody is working on.
+    if (body.stage === 'WON' && lead.stage !== 'WON' && !lead.project) {
+      throw validationError(
+        'Create the project first — a lead is marked won by converting it, from the Won column or the lead itself.',
+      );
+    }
+
     const effectiveStage = body.stage ?? lead.stage;
     const effectiveLostReason =
       body.lostReason === undefined ? lead.lostReason : body.lostReason;
@@ -607,6 +750,7 @@ leadsRouter.patch(
         dealTitle: body.dealTitle === undefined ? lead.dealTitle : body.dealTitle,
         email: body.email === undefined ? lead.email : body.email,
         phone: body.phone ?? lead.phone,
+        phoneKey,
         source: body.source ?? lead.source,
         stage: body.stage ?? lead.stage,
         priority: body.priority ?? lead.priority,
@@ -964,7 +1108,7 @@ leadsRouter.patch(
       oldValue: { value: option.value },
       newValue: { value: body.value },
     });
-    res.json(await getLeadOptions());
+    res.json(await leadOptionsFor(req.user!));
   }),
 );
 
@@ -994,6 +1138,6 @@ leadsRouter.delete(
       entityLabel: `${option.kind === 'SOURCE' ? 'Source' : 'Stage'} removed: ${option.value}`,
       oldValue: { kind: option.kind, value: option.value },
     });
-    res.json(await getLeadOptions());
+    res.json(await leadOptionsFor(req.user!));
   }),
 );

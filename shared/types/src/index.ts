@@ -183,6 +183,18 @@ export interface ProjectDto {
   description: string | null;
   code: string | null;
   clientName: string | null;
+  /** Copied from the lead at conversion, so it survives the lead's deletion. */
+  clientContact: string | null;
+  clientPhone: string | null;
+  clientEmail: string | null;
+  /** The lead this project was won from. */
+  lead: { id: string; name: string; code: string | null } | null;
+  /**
+   * Files that arrived with the deal — the lead's own attachment and anything
+   * attached while working it. Read-only here: they belong to the lead, and a
+   * copy in the project would drift from it.
+   */
+  leadDocuments: LeadSourcedDocumentDto[];
   /** Optional, comma separated — e.g. "React, Node.js, PostgreSQL". */
   techStack: string | null;
   status: ProjectStatus;
@@ -208,6 +220,8 @@ export interface ProjectDto {
 export interface ProjectDocumentDto {
   id: string;
   name: string;
+  /** What the file is — "Signed SOW", "Requirement doc". */
+  label: string | null;
   /** base64 data URL — downloads directly in the browser. */
   url: string;
   /** Original file size in bytes. */
@@ -239,9 +253,10 @@ export interface CreateProjectInput {
   clientName?: string;
   techStack?: string;
   description?: string;
-  departmentId?: string;
   managerId?: string;
   teamLeadId?: string;
+  /** Convert a won deal — client details then come from the lead. */
+  leadId?: string;
   totalHours: number;
   value?: number;
   startDate?: string;
@@ -279,6 +294,8 @@ export interface TaskDto {
   projectName: string | null;
   milestoneId: string | null;
   milestoneName: string | null;
+  /** The milestone's own budget, so a task always shows the scope it sits in. */
+  milestoneHours: number | null;
   departmentId: string;
   departmentName: string;
   assignee: { id: string; name: string } | null;
@@ -542,6 +559,12 @@ export interface LeadOptionsDto {
    * so they never appear here — which is exactly why they cannot be edited.
    */
   custom: LeadOptionItemDto[];
+  /**
+   * Where a lead created by the caller will land. The create form does not ask
+   * for a department any more — it uses this to know whose names to offer as
+   * owner, and the server uses the same rule when it saves.
+   */
+  departmentId: string;
 }
 
 export interface LeadDto {
@@ -568,6 +591,10 @@ export interface LeadDto {
   departmentId: string;
   departmentName: string;
   assignee: { id: string; name: string } | null;
+  /** Who first entered it. Never changes, whoever the lead is reassigned to. */
+  createdBy: { id: string; name: string } | null;
+  /** The project this lead was won into, if it has been converted. */
+  project: { id: string; name: string; code: string | null } | null;
   activities: LeadActivityDto[];
   /** Newest note on the lead, for at-a-glance context in the listing. */
   lastNote: LeadNoteDto | null;
@@ -898,12 +925,22 @@ export interface CreateBroadcastInput {
 }
 
 /** What a recipient is shown — no author-only figures. */
+/**
+ * Who wrote it. ANNOUNCEMENT is the CEO addressing people; ASSIGNMENT is the
+ * app stopping someone because work has landed on them. Both block the screen
+ * — the difference is what the card calls itself and where it can take you.
+ */
+export type BroadcastKind = 'ANNOUNCEMENT' | 'ASSIGNMENT';
+
 export interface PendingBroadcastDto {
   id: string;
+  kind: BroadcastKind;
   title: string;
   body: string;
   severity: BroadcastSeverity;
   createdAt: string;
+  /** Portal-relative path to what it is about, opened on acknowledgement. */
+  link: string | null;
   from: { id: string; name: string; title: string | null };
 }
 
@@ -944,8 +981,32 @@ export interface BroadcastDetailDto extends BroadcastDto {
  * profile plus what that person is doing right now. Read-only: editing is a
  * separate, deliberate step.
  */
+/**
+ * One person in a reporting line, with whoever sits under them.
+ *
+ * `members` is only ever filled one level down — a manager's leads carry their
+ * own teams, and that is where it stops. Deeper than that and the drawer is
+ * drawing an org chart instead of answering "who does this person work with".
+ */
+export interface OrgNodeDto {
+  id: string;
+  name: string;
+  title: string | null;
+  role: Role;
+  status: UserStatus;
+  members: OrgNodeDto[];
+}
+
 export interface MemberOverviewDto {
   user: UserDto;
+  /**
+   * The reporting line around them: who they answer to, nearest first, and
+   * who answers to them. Empty on both sides for someone who stands alone.
+   */
+  hierarchy: {
+    reportsTo: OrgNodeDto[];
+    team: OrgNodeDto[];
+  };
   /** Today's timer, or null when the day has not been started. */
   today: {
     status: WorkdayStatus;
@@ -965,4 +1026,62 @@ export interface MemberOverviewDto {
   openLeads: number;
   /** Their last few touchpoints, whatever kind of work they do. */
   recentTasks: Array<{ id: string; title: string; status: string; updatedAt: string }>;
+}
+
+/** A lead that can still become a project — what the project form's picker shows. */
+export interface ConvertibleLeadDto {
+  id: string;
+  code: string | null;
+  /** Contact person. */
+  name: string;
+  company: string | null;
+  dealTitle: string | null;
+  stage: string;
+  value: number;
+  phone: string | null;
+  email: string | null;
+  departmentName: string;
+  ownerName: string | null;
+}
+
+/** One recorded change to a task, from the audit trail. */
+export interface TaskActivityEntryDto {
+  id: string;
+  /** CREATE | UPDATE | TASK_ASSIGN | UNASSIGN | DELETE */
+  action: string;
+  userName: string;
+  createdAt: string;
+  changes: Array<{ field: string; from: string | null; to: string | null }>;
+  /**
+   * On a status change: how long the task sat in the status it just left,
+   * measured from the previous status change (or from when it was created).
+   */
+  heldMs: number | null;
+}
+
+/** A task's whole history: what changed, who changed it, and time booked. */
+export interface TaskActivityDto {
+  task: { id: string; title: string; status: string; createdAt: string };
+  /** Newest first. */
+  entries: TaskActivityEntryDto[];
+  /** How long it has been sitting in the status it is in now. */
+  inCurrentStatusMs: number;
+  timeLogs: Array<{
+    id: string;
+    date: string;
+    hours: number;
+    description: string | null;
+    userName: string;
+  }>;
+  bookedHours: number;
+}
+
+/** A file the project inherited from the lead it was won from. */
+export interface LeadSourcedDocumentDto {
+  id: string;
+  name: string;
+  url: string;
+  /** Where on the lead it came from — "Lead attachment", "Call · 12 Aug". */
+  source: string;
+  createdAt: string;
 }

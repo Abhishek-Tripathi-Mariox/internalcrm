@@ -1,5 +1,6 @@
 import type {
   ChangeRequestDto,
+  LeadSourcedDocumentDto,
   MilestoneDto,
   ProjectDto,
 } from '../../../../shared/types/src/index';
@@ -8,6 +9,28 @@ export const projectInclude = {
   department: { select: { id: true, name: true } },
   manager: { select: { id: true, name: true } },
   teamLead: { select: { id: true, name: true } },
+  lead: {
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      attachmentName: true,
+      attachmentUrl: true,
+      createdAt: true,
+      // Only the entries that actually carry a file.
+      activities: {
+        where: { attachmentUrl: { not: null } },
+        select: {
+          id: true,
+          type: true,
+          attachmentName: true,
+          attachmentUrl: true,
+          occurredAt: true,
+        },
+        orderBy: { occurredAt: 'desc' as const },
+      },
+    },
+  },
   assignments: { include: { user: { select: { id: true, name: true, title: true } } } },
   milestones: {
     orderBy: { order: 'asc' as const },
@@ -87,6 +110,24 @@ interface ProjectRecord {
   department: { id: string; name: string };
   manager: { id: string; name: string } | null;
   teamLead: { id: string; name: string } | null;
+  clientContact: string | null;
+  clientPhone: string | null;
+  clientEmail: string | null;
+  lead: {
+    id: string;
+    name: string;
+    code: string | null;
+    attachmentName: string | null;
+    attachmentUrl: string | null;
+    createdAt: Date;
+    activities: Array<{
+      id: string;
+      type: string;
+      attachmentName: string | null;
+      attachmentUrl: string | null;
+      occurredAt: Date;
+    }>;
+  } | null;
   assignments: Array<{ user: { id: string; name: string; title: string | null } }>;
   milestones: Array<{
     id: string;
@@ -103,12 +144,48 @@ interface ProjectRecord {
   documents: Array<{
     id: string;
     name: string;
+    label: string | null;
     url: string;
     size: number;
     createdAt: Date;
     uploadedBy: { id: string; name: string } | null;
   }>;
   _count: { tasks: number; assignments: number };
+}
+
+/**
+ * The files that arrived with the deal: whatever was attached to the lead
+ * itself, plus anything attached while working it.
+ *
+ * Read through the relation rather than copied into the project — a copy would
+ * drift the moment somebody replaced the file on the lead, and there would be
+ * no way to tell which of the two was the one the client actually signed.
+ */
+function leadDocumentsOf(
+  lead: ProjectRecord['lead'],
+): LeadSourcedDocumentDto[] {
+  if (!lead) return [];
+  const out: LeadSourcedDocumentDto[] = [];
+  if (lead.attachmentUrl) {
+    out.push({
+      id: `lead-${lead.id}`,
+      name: lead.attachmentName ?? 'Lead attachment',
+      url: lead.attachmentUrl,
+      source: `${lead.code ?? 'Lead'} — attached to the lead`,
+      createdAt: lead.createdAt.toISOString(),
+    });
+  }
+  for (const a of lead.activities) {
+    if (!a.attachmentUrl) continue;
+    out.push({
+      id: `activity-${a.id}`,
+      name: a.attachmentName ?? 'Attachment',
+      url: a.attachmentUrl,
+      source: `${a.type.charAt(0)}${a.type.slice(1).toLowerCase()} on the lead`,
+      createdAt: a.occurredAt.toISOString(),
+    });
+  }
+  return out;
 }
 
 export function toProjectDto(p: ProjectRecord): ProjectDto {
@@ -139,6 +216,11 @@ export function toProjectDto(p: ProjectRecord): ProjectDto {
     department: p.department,
     manager: p.manager,
     teamLead: p.teamLead,
+    clientContact: p.clientContact,
+    clientPhone: p.clientPhone,
+    clientEmail: p.clientEmail,
+    lead: p.lead ? { id: p.lead.id, name: p.lead.name, code: p.lead.code } : null,
+    leadDocuments: leadDocumentsOf(p.lead),
     totalHours: p.totalHours,
     usedHours: p.usedHours,
     value: p.value,
@@ -151,6 +233,7 @@ export function toProjectDto(p: ProjectRecord): ProjectDto {
     documents: p.documents.map((d) => ({
       id: d.id,
       name: d.name,
+      label: d.label,
       url: d.url,
       size: d.size,
       uploadedBy: d.uploadedBy,

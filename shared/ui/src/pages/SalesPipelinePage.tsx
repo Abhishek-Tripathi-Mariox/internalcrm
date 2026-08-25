@@ -45,6 +45,8 @@ import { useToast } from "../components/Toast";
 import { Icon } from "../icons";
 import { LeadDetailDrawer } from "./LeadDetailDrawer";
 import { activitySummary } from "./LogActivityDrawer";
+import { memberOptionLabel } from "../components/memberOption";
+import { NewProjectDrawer } from "./NewProjectDrawer";
 
 const ADD_OPTION = "__add__";
 
@@ -210,6 +212,9 @@ export function SalesPipelinePage() {
   const { toast } = useToast();
   const isCeo = user?.role === "SUPER_ADMIN";
   const isEmployee = user?.role === "EMPLOYEE";
+  // Winning a deal creates the project, and that is a manager/admin action.
+  const canCreateProject =
+    user?.role === "SUPER_ADMIN" || user?.role === "MANAGER";
   // Deleting a lead is supervisory — everyone except a plain employee.
   const canDelete = !!user && user.role !== "EMPLOYEE";
   // Managers, team leads and the CEO grow the pipeline vocabulary; employees
@@ -229,7 +234,11 @@ export function SalesPipelinePage() {
   const [fTo, setFTo] = useState("");
   const [myLeads, setMyLeads] = useState(false);
   const [fActivity, setFActivity] = useState<LeadActivityFilter>("");
+  const [fStage, setFStage] = useState("");
+  const [fSource, setFSource] = useState("");
 
+  // The lead being converted; drives the project drawer.
+  const [winning, setWinning] = useState<LeadDto | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overCol, setOverCol] = useState<string | null>(null);
 
@@ -481,10 +490,14 @@ export function SalesPipelinePage() {
 
   // Assignee options for the drawer (managers pick from their department,
   // the CEO after choosing one; employees always own their leads).
-  const optionsDept = drawer.open ? form.departmentId : "";
+  // Owner candidates come from the department the server says a new lead will
+  // land in — the form no longer asks, so it must not guess either.
+  const optionsDept = drawer.open
+    ? (drawer.editing?.departmentId ?? options?.departmentId ?? "")
+    : "";
   useEffect(() => {
     if (!drawer.open || isEmployee) return;
-    if (isCeo && !optionsDept) {
+    if (!optionsDept) {
       setOptionMembers([]);
       return;
     }
@@ -509,6 +522,8 @@ export function SalesPipelinePage() {
       if (myLeads && l.assignee?.id !== user?.id) return false;
       if (fActivity && !matchesActivity(l, fActivity)) return false;
       if (owner && l.assignee?.id !== owner) return false;
+      if (fStage && l.stage !== fStage) return false;
+      if (fSource && l.source !== fSource) return false;
       if (fDate === "range") {
         const t = new Date(l.createdAt).getTime();
         if (fFrom && t < new Date(fFrom).getTime()) return false;
@@ -533,13 +548,25 @@ export function SalesPipelinePage() {
       }
       return true;
     });
-  }, [leads, search, owner, fDate, fFrom, fTo, myLeads, fActivity, user?.id]);
+  }, [
+    leads,
+    search,
+    owner,
+    fDate,
+    fFrom,
+    fTo,
+    myLeads,
+    fActivity,
+    fStage,
+    fSource,
+    user?.id,
+  ]);
 
   // List view pages through the same filtered set the board renders.
   const listPage = usePagination(
     filtered,
     10,
-    `${search}|${owner}|${fDate}|${fFrom}|${fTo}|${myLeads}|${fActivity}|${view}`,
+    `${search}|${owner}|${fDate}|${fFrom}|${fTo}|${myLeads}|${fActivity}|${fStage}|${fSource}|${view}`,
   );
 
   const stats = useMemo(() => {
@@ -555,7 +582,10 @@ export function SalesPipelinePage() {
     };
   }, [leads]);
 
-  const stageList = options?.stages ?? LEAD_STAGE_ORDER;
+  const allStages = options?.stages ?? LEAD_STAGE_ORDER;
+  // Filtering by stage on a board means showing that column — leaving the
+  // others in place, empty, would say the pipeline had emptied out.
+  const stageList = fStage ? allStages.filter((s) => s === fStage) : allStages;
   const sourceList = options?.sources ?? Object.keys(SOURCE_LABEL);
 
   const byStage = useMemo(() => {
@@ -605,6 +635,20 @@ export function SalesPipelinePage() {
       setLostReasonText("");
       return;
     }
+    // Won means there is a project to deliver, so the move opens the project
+    // form instead of quietly changing a label. Already-converted leads (a
+    // reopened one being put back) just move.
+    if (stage === "WON" && !lead.project) {
+      if (!canCreateProject) {
+        toast(
+          "error",
+          "Only a manager or admin can win a deal — it creates the project.",
+        );
+        return;
+      }
+      setWinning(lead);
+      return;
+    }
     const previous = lead.stage;
     setLeads(
       (prev) =>
@@ -633,8 +677,12 @@ export function SalesPipelinePage() {
   const openCreate = () => {
     setForm({
       ...emptyForm,
-      departmentId: isCeo ? "" : (user?.department?.id ?? ""),
-      assigneeId: isEmployee ? (user?.id ?? "") : "",
+      departmentId: "",
+      // Whoever is filling the form owns it unless they say otherwise — the
+      // usual case is "I took this call". The CEO sits outside the pipeline,
+      // so theirs starts unassigned rather than pointing at someone who is
+      // not in it.
+      assigneeId: isCeo ? "" : (user?.id ?? ""),
     });
     setFormError(null);
     setAddingOpt(null);
@@ -723,7 +771,6 @@ export function SalesPipelinePage() {
           attachmentName: form.attachmentName || undefined,
           attachmentUrl: form.attachmentUrl || undefined,
           assigneeId: form.assigneeId || undefined,
-          departmentId: isCeo ? form.departmentId : undefined,
         });
         setLeads((prev) => [res.item, ...(prev ?? [])]);
         toast("success", `Lead "${form.name}" created.`);
@@ -873,6 +920,34 @@ export function SalesPipelinePage() {
             />
           </>
         )}
+        {/* Stage and source come from the pipeline vocabulary, so a value a
+            manager added appears here without any further change. */}
+        <select
+          className="select"
+          value={fStage}
+          onChange={(e) => setFStage(e.target.value)}
+          aria-label="Filter by stage"
+        >
+          <option value="">Stage (All)</option>
+          {allStages.map((st) => (
+            <option key={st} value={st}>
+              {leadStageChip(st).label}
+            </option>
+          ))}
+        </select>
+        <select
+          className="select"
+          value={fSource}
+          onChange={(e) => setFSource(e.target.value)}
+          aria-label="Filter by source"
+        >
+          <option value="">Source (All)</option>
+          {(options?.sources ?? []).map((src) => (
+            <option key={src} value={src}>
+              {sourceLabel(src)}
+            </option>
+          ))}
+        </select>
         <select
           className="select"
           value={fActivity}
@@ -897,7 +972,7 @@ export function SalesPipelinePage() {
         >
           <Icon name="user" size={15} /> My Leads
         </button>
-        {(search || owner || fDate || myLeads || fActivity) && (
+        {(search || owner || fDate || myLeads || fActivity || fStage || fSource) && (
           <button
             type="button"
             className="btn btn-ghost"
@@ -909,6 +984,8 @@ export function SalesPipelinePage() {
               setFTo("");
               setMyLeads(false);
               setFActivity("");
+              setFStage("");
+              setFSource("");
             }}
           >
             Clear All
@@ -1409,7 +1486,12 @@ export function SalesPipelinePage() {
                   setForm({ ...form, stage: e.target.value });
                 }}
               >
-                {stageList.map((s) => (
+                {allStages
+                  // Winning happens by converting, so it is not one of the
+                  // values this form can save. Editing an already-won lead
+                  // keeps showing it.
+                  .filter((s) => s !== "WON" || drawer.editing?.stage === "WON")
+                  .map((s) => (
                   <option key={s} value={s}>
                     {leadStageChip(s).label}
                   </option>
@@ -1478,33 +1560,6 @@ export function SalesPipelinePage() {
               </select>
             </div>
           </div>
-          {isCeo && !drawer.editing && (
-            <div className="field">
-              <label htmlFor="l-dept">Department</label>
-              <select
-                id="l-dept"
-                className="select"
-                required
-                value={form.departmentId}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    departmentId: e.target.value,
-                    assigneeId: "",
-                  })
-                }
-              >
-                <option value="" disabled>
-                  Select a department…
-                </option>
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
           <div className="form-grid-2">
             <div className="field">
               <label htmlFor="l-owner">Owner</label>
@@ -1518,16 +1573,33 @@ export function SalesPipelinePage() {
                   onChange={(e) =>
                     setForm({ ...form, assigneeId: e.target.value })
                   }
-                  disabled={isCeo && !drawer.editing && !form.departmentId}
                 >
                   <option value="">Unassigned</option>
                   {optionMembers.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.name}
+                      {memberOptionLabel(m)}
                     </option>
                   ))}
                 </select>
               )}
+              <span className="hint">
+                Defaults to you. Hand it to anyone in the pipeline.
+              </span>
+            </div>
+            {/* Ownership can change hands; who brought the lead in cannot. */}
+            <div className="field">
+              <label htmlFor="l-creator">Created by</label>
+              <input
+                id="l-creator"
+                className="input"
+                value={
+                  drawer.editing
+                    ? (drawer.editing.createdBy?.name ?? "—")
+                    : (user?.name ?? "")
+                }
+                disabled
+              />
+              <span className="hint">Recorded once and never changes.</span>
             </div>
             <div className="form-grid-2" style={{ gap: "0 10px" }}>
               <div className="field">
@@ -1794,6 +1866,14 @@ export function SalesPipelinePage() {
           setDetail(null);
           openEdit(l);
         }}
+        onWin={
+          canCreateProject
+            ? (l) => {
+                setDetail(null);
+                setWinning(l);
+              }
+            : undefined
+        }
       />
 
       <Drawer
@@ -1837,6 +1917,17 @@ export function SalesPipelinePage() {
           </span>
         </div>
       </Drawer>
+      {/* Winning a deal opens the project it becomes. */}
+      <NewProjectDrawer
+        open={!!winning}
+        lead={winning}
+        onClose={() => setWinning(null)}
+        onCreated={() => {
+          setWinning(null);
+          void load();
+        }}
+      />
+
     </>
   );
 }

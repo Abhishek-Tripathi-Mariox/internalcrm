@@ -10,6 +10,7 @@ import type {
 import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { isSalesDepartment } from "../../../utils/src/index";
+import { serverNow, serverToday, syncServerClock } from "../serverClock";
 import { Drawer } from "./Drawer";
 import { Icon } from "../icons";
 import { LeadActivityLine } from "./LeadActivityLine";
@@ -43,7 +44,7 @@ function fmtTime(iso: string): string {
 function liveSeconds(w: WorkdayDto): number {
   const running =
     w.status === "WORKING" && w.lastStartedAt
-      ? Math.floor((Date.now() - new Date(w.lastStartedAt).getTime()) / 1000)
+      ? Math.floor((serverNow() - new Date(w.lastStartedAt).getTime()) / 1000)
       : 0;
   return w.workedSeconds + Math.max(0, running);
 }
@@ -114,10 +115,15 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
 
   useEffect(() => {
     api
-      .get<{ item: WorkdayDto | null; defaultTargetHours: number }>(
-        "/workday/today",
-      )
+      .get<{
+        item: WorkdayDto | null;
+        defaultTargetHours: number;
+        serverTime: string;
+        today: string;
+      }>("/workday/today")
       .then((r) => {
+        // Before anything is rendered: the timer below counts against this.
+        syncServerClock(r.serverTime, r.today);
         setWorkday(r.item);
         setDefaultTarget(r.defaultTargetHours);
       })
@@ -161,9 +167,7 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
 
     // Same source the day-wise record reads, narrowed to today — so what the
     // drawer shows and what a supervisor later sees cannot drift apart.
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const now = new Date();
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const today = serverToday();
     api
       .get<TimesheetDto>(`/workday/mine/timesheet?from=${today}&to=${today}`)
       .then((r) => setTodayLeads(r.rows[0]?.leads ?? null))

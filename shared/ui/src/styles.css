@@ -1402,8 +1402,30 @@ table.table {
   display: grid;
   grid-template-columns: repeat(var(--kanban-cols, 5), minmax(290px, 1fr));
   gap: 14px;
-  min-width: calc(var(--kanban-cols, 5) * 304px);
   align-items: start;
+  /* No min-width: minmax() already refuses to squeeze a column below 290px,
+     so the grid is exactly as wide as its columns need. A separate min-width
+     only ever disagreed with that — by one gap's worth of empty scroll. */
+}
+
+/* The board is the one place the horizontal bar is a control people reach
+   for, so it is thicker and always visible rather than an overlay hint. */
+.kanban-wrap {
+  scrollbar-width: auto;
+  scrollbar-color: var(--ink-3) transparent;
+}
+
+.kanban-wrap::-webkit-scrollbar {
+  height: 12px;
+}
+
+.kanban-wrap::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-3) 55%, transparent);
+  border-radius: 999px;
+}
+
+.kanban-wrap::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-3);
 }
 
 .kanban-col-total {
@@ -2145,6 +2167,13 @@ table.table {
 }
 
 /* ---------- Drawer form sections (Add Team Member reference) ---------- */
+
+/* A lead's people, drawn under the lead. The rule is the branch — without it
+   two flat lists of names read as one. */
+.org-branch {
+  margin-left: 13px;
+  border-left: 1px solid var(--border);
+}
 
 .section-label {
   display: flex;
@@ -4080,4 +4109,131 @@ table.table {
   margin: 0;
   color: var(--ink-1);
   overflow-wrap: anywhere;
+}
+
+/* ---------- Searchable select ---------- */
+
+.ss-wrap {
+  position: relative;
+}
+
+/* Keeps `required` working without showing a second control. */
+.ss-validity {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+  bottom: 6px;
+  left: 12px;
+}
+
+.ss-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  /* The chevron points down when closed, up when open — same idiom as a
+     native select, which this replaces. */
+}
+
+.ss-field svg {
+  flex: none;
+  transform: rotate(90deg);
+  transition: transform 0.15s ease;
+  color: var(--ink-3);
+}
+
+.ss-field.open svg {
+  transform: rotate(-90deg);
+}
+
+.ss-field > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-float);
+  overflow: hidden;
+}
+
+.ss-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-3);
+}
+
+.ss-search .input {
+  border: 0;
+  padding: 2px 0;
+  height: auto;
+  background: transparent;
+}
+
+.ss-search .input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.ss-list {
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+
+.ss-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm, 8px);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ss-opt.active {
+  background: var(--bg-2);
+}
+
+.ss-opt.chosen .ss-opt-label {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.ss-opt-label {
+  display: block;
+  font-size: 13.5px;
+  color: var(--ink-1);
+}
+
+.ss-opt-hint {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.ss-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-3);
 }

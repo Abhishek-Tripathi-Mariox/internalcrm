@@ -12,7 +12,7 @@ import { recordAudit } from '../services/audit';
 export const employeesRouter = Router();
 employeesRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
 
-const userInclude = {
+export const userInclude = {
   department: { select: { id: true, name: true } },
   teamLeadLinks: { include: { lead: { select: { id: true, name: true } } } },
   manager: { select: { id: true, name: true } },

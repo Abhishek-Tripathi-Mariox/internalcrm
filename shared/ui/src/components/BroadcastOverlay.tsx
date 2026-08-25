@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import type {
   BroadcastSeverity,
   PendingBroadcastDto,
 } from '../../../types/src/index';
 import { formatRelativeDateTime } from '../../../utils/src/index';
 import { ApiError, api } from '../api';
+import { usePortal } from '../auth';
 import { announcementChime } from '../chime';
 import { Icon, type IconName } from '../icons';
 
@@ -33,6 +35,8 @@ const SEVERITY: Record<BroadcastSeverity, { icon: IconName; label: string }> = {
  * Several pending announcements are cleared one at a time, oldest first.
  */
 export function BroadcastOverlay() {
+  const navigate = useNavigate();
+  const { basePath } = usePortal();
   const [queue, setQueue] = useState<PendingBroadcastDto[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -110,6 +114,10 @@ export function BroadcastOverlay() {
     try {
       await api.post(`/broadcasts/${current.id}/ack`);
       setQueue((q) => q.slice(1));
+      // Work handed over points at itself. Only once the screen is clear —
+      // navigating with another alert still queued would hide it behind a
+      // page change.
+      if (current.link && queue.length === 1) navigate(`${basePath}${current.link}`);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'Could not record that. Try again.',
@@ -120,15 +128,20 @@ export function BroadcastOverlay() {
   };
 
   const tone = SEVERITY[current.severity];
+  // An assignment says what it is; only the CEO's own messages are called
+  // announcements.
+  const isAssignment = current.kind === 'ASSIGNMENT';
+  const kicker = isAssignment ? 'Assigned to you' : tone.label;
+  const icon: IconName = isAssignment ? 'briefcase' : tone.icon;
 
   return (
     <div className="bc-overlay" role="alertdialog" aria-modal="true" aria-labelledby="bc-title">
       <div className={`bc-card sev-${current.severity.toLowerCase()}`}>
         <div className="bc-head">
           <span className="bc-icon">
-            <Icon name={tone.icon} size={20} />
+            <Icon name={icon} size={20} />
           </span>
-          <span className="bc-kicker">{tone.label}</span>
+          <span className="bc-kicker">{kicker}</span>
           {queue.length > 1 && (
             <span className="bc-count">1 of {queue.length}</span>
           )}
@@ -156,11 +169,18 @@ export function BroadcastOverlay() {
           disabled={busy}
           autoFocus
         >
-          {busy ? 'Saving…' : 'I have read this'}
+          {busy
+            ? 'Saving…'
+            : isAssignment
+              ? 'I have read this — open it'
+              : 'I have read this'}
         </button>
         <span className="bc-note">
           {/* Say plainly what the button does — it is a recorded receipt. */}
-          Your name and the time are recorded against this announcement.
+          Your name and the time are recorded
+          {isAssignment
+            ? ', and this opens the project.'
+            : ' against this announcement.'}
         </span>
       </div>
     </div>

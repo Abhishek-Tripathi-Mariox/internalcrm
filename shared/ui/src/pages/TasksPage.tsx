@@ -16,6 +16,7 @@ import {
 import {
   formatDate,
   initials,
+  milestoneLabel,
   priorityLabel,
   taskStatusLabel,
 } from "../../../utils/src/index";
@@ -35,6 +36,7 @@ import { PriorityChip, Tag, TaskStatusChip } from "../components/chips";
 import { useToast } from "../components/Toast";
 import { Icon } from "../icons";
 import { BugDrawer } from "./BugDrawer";
+import { TaskHistory } from "../components/TaskHistory";
 
 const PAGE_SIZE = 10;
 
@@ -96,6 +98,7 @@ interface TaskForm {
   assigneeId: string;
   allocatedHours: string;
   dueDate: string;
+  dueDateReason: string;
   status: string;
   priority: string;
 }
@@ -109,6 +112,7 @@ const emptyForm: TaskForm = {
   assigneeId: "",
   allocatedHours: "",
   dueDate: "",
+  dueDateReason: "",
   status: "TODO",
   priority: "MEDIUM",
 };
@@ -382,6 +386,11 @@ export function TasksPage() {
   // Allocated hours must fit the flow: milestone hours minus other tasks,
   // and the assignee's milestone allocation minus their other tasks.
   const enteredHours = parseInt(form.allocatedHours, 10) || 0;
+  // Compared as days: the stored value carries a time, the input does not.
+  const dueMoved =
+    !!drawer.editing &&
+    (form.dueDate || "") !== (drawer.editing.dueDate?.slice(0, 10) ?? "");
+
   const hoursInfo = (() => {
     if (!selectedMilestone)
       return { issue: null as string | null, hint: null as string | null };
@@ -442,6 +451,7 @@ export function TasksPage() {
       allocatedHours:
         task.allocatedHours > 0 ? String(task.allocatedHours) : "",
       dueDate: task.dueDate ? task.dueDate.slice(0, 10) : "",
+      dueDateReason: "",
       status: task.status,
       priority: task.priority,
     });
@@ -466,6 +476,7 @@ export function TasksPage() {
           assigneeId: form.assigneeId || null,
           allocatedHours: parseInt(form.allocatedHours, 10) || 0,
           dueDate: form.dueDate ? new Date(form.dueDate).toISOString() : null,
+          dueDateReason: dueMoved ? form.dueDateReason.trim() : undefined,
           priority: form.priority,
         });
         toast("success", `"${form.title}" updated.`);
@@ -821,7 +832,8 @@ export function TasksPage() {
                           <div className="cell-main">{t.title}</div>
                           <div className="cell-sub">
                             {t.projectName ?? "No project"}
-                            {t.milestoneName && ` · ${t.milestoneName}`}
+                            {t.milestoneName &&
+                              ` · ${milestoneLabel(t.milestoneName, t.milestoneHours)}`}
                           </div>
                         </td>
                         <td>
@@ -1174,6 +1186,29 @@ export function TasksPage() {
               />
             </div>
           </div>
+          {/* A deadline that slips without a stated reason is the one nobody
+              can account for later. Asked for only when it actually moves. */}
+          {dueMoved && (
+            <div className="field">
+              <label htmlFor="t-due-why">Why is the due date changing?</label>
+              <input
+                id="t-due-why"
+                className="input"
+                required
+                minLength={3}
+                maxLength={300}
+                placeholder="e.g. client pushed the review by a week"
+                value={form.dueDateReason}
+                onChange={(e) =>
+                  setForm({ ...form, dueDateReason: e.target.value })
+                }
+              />
+              <span className="hint">
+                {formatDate(drawer.editing!.dueDate ?? "")} → {form.dueDate || "—"}.
+                It is recorded in the task's history.
+              </span>
+            </div>
+          )}
           {hoursInfo.issue && (
             <div className="limit-msg" role="alert">
               <Icon name="warning" size={14} /> {hoursInfo.issue}
@@ -1193,6 +1228,17 @@ export function TasksPage() {
               );
             }}
           />
+        )}
+        {/* Last, after the details: history is what you scroll to,
+            not what you land on. Only an existing task has one. */}
+        {drawer.editing && (
+          <>
+            <div className="divider" />
+            <div className="field">
+              <label>Activity</label>
+              <TaskHistory taskId={drawer.editing.id} />
+            </div>
+          </>
         )}
       </Drawer>
 

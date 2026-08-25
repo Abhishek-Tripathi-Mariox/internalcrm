@@ -13,9 +13,21 @@ interface SeededIds {
   salesManager: string;
   salesTeamLead: string;
   salesEmployee: string;
+  // Projects are delivered by the technology team now, so the delivery
+  // hierarchy — manager, lead, two people — lives there, and sales keeps its
+  // own for the deal side of the app.
+  techManager: string;
+  techTeamLead: string;
   techEmployee: string;
+  techEmployee2: string;
   techTask: string;
   salesTask: string;
+  /**
+   * A sales-owned project from before delivery moved to the technology team.
+   * New projects cannot be filed there any more, but rows like this one still
+   * exist — and they have to stay out of the delivery team's reach.
+   */
+  salesProject: string;
 }
 
 const ids = {} as SeededIds;
@@ -26,13 +38,10 @@ let salesManager: Agent;
 let techManager: Agent;
 let salesEmployee: Agent;
 let salesTeamLead: Agent;
+let techTeamLead: Agent;
+let techEmployee: Agent;
 let taskHostProjectId: string;
 let taskHostMilestoneId: string;
-
-/** The tech-department employee, for "someone with no connection" checks. */
-function techEmployeeAgent(): Promise<Agent> {
-  return login('employee', 'tech.employee@test.com');
-}
 
 async function login(portal: string, email: string): Promise<Agent> {
   const agent = request.agent(app);
@@ -78,7 +87,8 @@ beforeAll(async () => {
   await mkUser('Sarah Chen', 'ceo@test.com', 'SUPER_ADMIN', null);
   const rahul = await mkUser('Rahul Sharma', 'sales.manager@test.com', 'MANAGER', sales.id);
   ids.salesManager = rahul.id;
-  await mkUser('Priya Verma', 'tech.manager@test.com', 'MANAGER', technology.id);
+  const priya = await mkUser('Priya Verma', 'tech.manager@test.com', 'MANAGER', technology.id);
+  ids.techManager = priya.id;
   const vikram = await mkUser('Vikram Joshi', 'sales.tl@test.com', 'TEAM_LEAD', sales.id);
   ids.salesTeamLead = vikram.id;
   const amit = await mkUser('Amit Kumar', 'sales.employee@test.com', 'EMPLOYEE', sales.id);
@@ -87,8 +97,21 @@ beforeAll(async () => {
   await prisma.teamMembership.create({ data: { memberId: amit.id, leadId: vikram.id } });
   await prisma.user.update({ where: { id: vikram.id }, data: { managerId: rahul.id } });
   const arjun = await mkUser('Arjun Mehta', 'tech.employee@test.com', 'EMPLOYEE', technology.id);
+  const ananya = await mkUser('Ananya Rao', 'tech.tl@test.com', 'TEAM_LEAD', technology.id);
+  const karan = await mkUser('Karan Singh', 'tech.dev2@test.com', 'EMPLOYEE', technology.id);
+  // The delivery team, mirroring the sales one: Arjun and Karan report to
+  // Ananya, Ananya reports to Priya.
+  await prisma.teamMembership.createMany({
+    data: [
+      { memberId: arjun.id, leadId: ananya.id },
+      { memberId: karan.id, leadId: ananya.id },
+    ],
+  });
+  await prisma.user.update({ where: { id: ananya.id }, data: { managerId: priya.id } });
   ids.salesEmployee = amit.id;
+  ids.techTeamLead = ananya.id;
   ids.techEmployee = arjun.id;
+  ids.techEmployee2 = karan.id;
 
   const project = await prisma.project.create({
     data: { name: 'Website Revamp', departmentId: technology.id },
@@ -96,6 +119,10 @@ beforeAll(async () => {
   await prisma.projectAssignment.create({
     data: { projectId: project.id, userId: arjun.id },
   });
+  const legacySalesProject = await prisma.project.create({
+    data: { name: 'Legacy Sales Campaign', departmentId: sales.id },
+  });
+  ids.salesProject = legacySalesProject.id;
   const techTask = await prisma.task.create({
     data: { title: 'Build landing page', departmentId: technology.id, assigneeId: arjun.id },
   });
@@ -110,6 +137,8 @@ beforeAll(async () => {
   techManager = await login('manager', 'tech.manager@test.com');
   salesEmployee = await login('employee', 'sales.employee@test.com');
   salesTeamLead = await login('employee', 'sales.tl@test.com');
+  techTeamLead = await login('employee', 'tech.tl@test.com');
+  techEmployee = await login('employee', 'tech.employee@test.com');
 });
 
 afterAll(async () => {
@@ -180,8 +209,20 @@ describe('CEO / super admin', () => {
   });
 
   it('can move an employee to another department, which is audited as DEPARTMENT_CHANGE', async () => {
+    // Someone of their own: a move drops the person's team links, so doing it
+    // to a seeded member would quietly empty a team the delivery tests below
+    // still expect to find.
+    const moved = await ceo.post('/api/employees').send({
+      name: 'Transfer Case',
+      email: 'transfer.case@test.com',
+      role: 'EMPLOYEE',
+      departmentId: ids.technology,
+    });
+    expect(moved.status).toBe(201);
+    const movedId = moved.body.item.id;
+
     const update = await ceo
-      .patch(`/api/employees/${ids.techEmployee}`)
+      .patch(`/api/employees/${movedId}`)
       .send({ departmentId: ids.sales });
     expect(update.status).toBe(200);
     expect(update.body.item.department.id).toBe(ids.sales);
@@ -190,18 +231,14 @@ describe('CEO / super admin', () => {
     expect(logs.status).toBe(200);
     const entry = logs.body.items.find(
       (l: { action: string; entityId: string | null }) =>
-        l.action === 'DEPARTMENT_CHANGE' && l.entityId === ids.techEmployee,
+        l.action === 'DEPARTMENT_CHANGE' && l.entityId === movedId,
     );
     expect(entry).toBeDefined();
     expect(entry.oldValue.department).toBe('Technology');
     expect(entry.newValue.department).toBe('Sales');
     expect(entry.userRole).toBe('SUPER_ADMIN');
 
-    // Move back for the remaining tests.
-    const revert = await ceo
-      .patch(`/api/employees/${ids.techEmployee}`)
-      .send({ departmentId: ids.technology });
-    expect(revert.status).toBe(200);
+    await prisma.user.delete({ where: { id: movedId } });
   });
 
   it('audit logs never contain password material', async () => {
@@ -346,33 +383,52 @@ describe('manager department scoping', () => {
     expect(denied.status).toBe(403);
   });
 
-  it('manager can create a project in their own department with milestone allocations', async () => {
-    const res = await salesManager.post('/api/projects').send({
+  it('files every new project with the delivery team, whoever creates it', async () => {
+    const res = await techManager.post('/api/projects').send({
       name: 'Regional Expansion',
       clientName: 'Acme Corp',
       totalHours: 100,
       milestones: [
-        { name: 'Discovery', hours: 40, team: [{ userId: ids.salesEmployee, hours: 40 }] },
+        { name: 'Discovery', hours: 40, team: [{ userId: ids.techEmployee, hours: 40 }] },
       ],
     });
     expect(res.status).toBe(201);
-    expect(res.body.item.department.id).toBe(ids.sales);
+    expect(res.body.item.department.id).toBe(ids.technology);
     expect(res.body.item.code).toMatch(/^PRJ-\d{4}-\d{3}$/);
     expect(res.body.item.members.length).toBe(1);
     expect(res.body.item.currentMilestone).toBe('Discovery');
+
+    // A sales manager files one too — it is delivery work either way, and the
+    // department in the body is ignored rather than obeyed.
+    const bySales = await salesManager.post('/api/projects').send({
+      name: 'Won Deal Delivery',
+      departmentId: ids.sales,
+      totalHours: 20,
+      milestones: [{ name: 'Build', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] }],
+    });
+    expect(bySales.status).toBe(201);
+    expect(bySales.body.item.department.id).toBe(ids.technology);
+    // Filing it does not make them the delivery team's project manager.
+    expect(bySales.body.item.manager).toBeNull();
+    // But it stays theirs to open: department alone would lock them out of
+    // the project they just created.
+    const reopened = await salesManager.get(`/api/projects/${bySales.body.item.id}`);
+    expect(reopened.status).toBe(200);
   });
 
-  it('manager cannot allocate a member from another department', async () => {
-    const res = await salesManager.post('/api/projects').send({
+  it('cannot allocate a member from outside the delivery team', async () => {
+    const res = await techManager.post('/api/projects').send({
       name: 'Sneaky Cross-Dept',
       totalHours: 50,
-      milestones: [{ name: 'Phase 1', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] }],
+      milestones: [
+        { name: 'Phase 1', hours: 20, team: [{ userId: ids.salesEmployee, hours: 20 }] },
+      ],
     });
     expect(res.status).toBe(403);
   });
 
   it('rejects over-allocated milestones with 422', async () => {
-    const res = await salesManager.post('/api/projects').send({
+    const res = await techManager.post('/api/projects').send({
       name: 'Over Allocated',
       totalHours: 10,
       milestones: [{ name: 'Too Big', hours: 40, team: [] }],
@@ -396,26 +452,26 @@ describe('manager department scoping', () => {
   });
 
   it('manager can create a task inside a project milestone for their own employee', async () => {
-    const host = await salesManager.post('/api/projects').send({
+    const host = await techManager.post('/api/projects').send({
       name: 'Task Host Project',
       totalHours: 60,
       milestones: [
-        { name: 'Sprint 1', hours: 30, team: [{ userId: ids.salesEmployee, hours: 30 }] },
+        { name: 'Sprint 1', hours: 30, team: [{ userId: ids.techEmployee, hours: 30 }] },
       ],
     });
     expect(host.status).toBe(201);
     taskHostProjectId = host.body.item.id;
     taskHostMilestoneId = host.body.item.milestones[0].id;
 
-    const res = await salesManager.post('/api/tasks').send({
+    const res = await techManager.post('/api/tasks').send({
       title: 'Prepare quarterly report',
       projectId: taskHostProjectId,
       milestoneId: taskHostMilestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
     });
     expect(res.status).toBe(201);
-    expect(res.body.item.assignee.id).toBe(ids.salesEmployee);
-    expect(res.body.item.departmentName).toBe('Sales');
+    expect(res.body.item.assignee.id).toBe(ids.techEmployee);
+    expect(res.body.item.departmentName).toBe('Technology');
     expect(res.body.item.milestoneName).toBe('Sprint 1');
   });
 
@@ -428,11 +484,11 @@ describe('manager department scoping', () => {
   });
 
   it('manager cannot assign a task to another department employee', async () => {
-    const res = await salesManager.post('/api/tasks').send({
+    const res = await techManager.post('/api/tasks').send({
       title: 'Cross-dept sneak',
       projectId: taskHostProjectId,
       milestoneId: taskHostMilestoneId,
-      assigneeId: ids.techEmployee,
+      assigneeId: ids.salesEmployee,
     });
     expect(res.status).toBe(403);
   });
@@ -443,42 +499,42 @@ describe('manager department scoping', () => {
   });
 
   it('task creation follows the project → milestone → milestone-team flow', async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Milestone Flow Project',
       totalHours: 80,
       milestones: [
-        { name: 'Kickoff', hours: 40, team: [{ userId: ids.salesEmployee, hours: 40 }] },
+        { name: 'Kickoff', hours: 40, team: [{ userId: ids.techEmployee, hours: 40 }] },
       ],
     });
     expect(project.status).toBe(201);
     const milestoneId = project.body.item.milestones[0].id;
 
     // Assignee from the milestone team: allowed.
-    const ok = await salesManager.post('/api/tasks').send({
+    const ok = await techManager.post('/api/tasks').send({
       title: 'Kickoff agenda',
       projectId: project.body.item.id,
       milestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
     });
     expect(ok.status).toBe(201);
     expect(ok.body.item.milestoneName).toBe('Kickoff');
 
     // Department member who is NOT on the milestone team: rejected.
-    const notInTeam = await salesManager.post('/api/tasks').send({
+    const notInTeam = await techManager.post('/api/tasks').send({
       title: 'Not in team',
       projectId: project.body.item.id,
       milestoneId,
-      assigneeId: ids.salesManager,
+      assigneeId: ids.techManager,
     });
     expect(notInTeam.status).toBe(422);
 
     // Milestone must belong to the selected project.
-    const otherProject = await salesManager.post('/api/projects').send({
-      name: 'Other Sales Project',
+    const otherProject = await techManager.post('/api/projects').send({
+      name: 'Other Delivery Project',
       totalHours: 20,
       milestones: [],
     });
-    const mismatch = await salesManager.post('/api/tasks').send({
+    const mismatch = await techManager.post('/api/tasks').send({
       title: 'Mismatched milestone',
       projectId: otherProject.body.item.id,
       milestoneId,
@@ -487,11 +543,11 @@ describe('manager department scoping', () => {
   });
 
   it('task allocated hours follow milestone and member allocation limits', async () => {
-    const proj = await salesManager.post('/api/projects').send({
+    const proj = await techManager.post('/api/projects').send({
       name: 'Hours Validation Project',
       totalHours: 100,
       milestones: [
-        { name: 'Build', hours: 60, team: [{ userId: ids.salesEmployee, hours: 40 }] },
+        { name: 'Build', hours: 60, team: [{ userId: ids.techEmployee, hours: 40 }] },
       ],
     });
     expect(proj.status).toBe(201);
@@ -499,11 +555,11 @@ describe('manager department scoping', () => {
     const milestoneId = proj.body.item.milestones[0].id;
 
     // 35h for the assignee: fits both the milestone (60h) and their 40h allocation.
-    const ok = await salesManager.post('/api/tasks').send({
+    const ok = await techManager.post('/api/tasks').send({
       title: 'Build part 1',
       projectId,
       milestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
       allocatedHours: 35,
       priority: 'CRITICAL',
     });
@@ -511,17 +567,17 @@ describe('manager department scoping', () => {
     expect(ok.body.item.priority).toBe('CRITICAL');
 
     // 10 more for the same assignee: 45h > their 40h allocation.
-    const memberOver = await salesManager.post('/api/tasks').send({
+    const memberOver = await techManager.post('/api/tasks').send({
       title: 'Build part 2',
       projectId,
       milestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
       allocatedHours: 10,
     });
     expect(memberOver.status).toBe(422);
 
     // 30h unassigned: 35 + 30 > the milestone's 60h.
-    const milestoneOver = await salesManager.post('/api/tasks').send({
+    const milestoneOver = await techManager.post('/api/tasks').send({
       title: 'Build part 3',
       projectId,
       milestoneId,
@@ -530,7 +586,7 @@ describe('manager department scoping', () => {
     expect(milestoneOver.status).toBe(422);
 
     // 20h unassigned still fits (35 + 20 <= 60).
-    const ok2 = await salesManager.post('/api/tasks').send({
+    const ok2 = await techManager.post('/api/tasks').send({
       title: 'Build part 4',
       projectId,
       milestoneId,
@@ -569,7 +625,7 @@ describe('manager department scoping', () => {
   });
 
   it('manager can edit own project details, not other departments', async () => {
-    const res = await salesManager.patch(`/api/projects/${taskHostProjectId}`).send({
+    const res = await techManager.patch(`/api/projects/${taskHostProjectId}`).send({
       clientName: 'Acme Corp',
       totalHours: 120,
     });
@@ -579,7 +635,7 @@ describe('manager department scoping', () => {
   });
 
   it('change requests: apply immediately on own project; cross-department blocked', async () => {
-    const cr = await salesManager
+    const cr = await techManager
       .post(`/api/projects/${taskHostProjectId}/change-requests`)
       .send({
         title: 'Add SSO Login',
@@ -587,7 +643,7 @@ describe('manager department scoping', () => {
         priority: 'HIGH',
         additionalHours: 40,
         additionalPrice: 2500,
-        assigneeIds: [ids.salesEmployee],
+        assigneeIds: [ids.techEmployee],
       });
     expect(cr.status).toBe(201);
     const crDto = cr.body.item.changeRequests[0];
@@ -596,21 +652,19 @@ describe('manager department scoping', () => {
     expect(crDto.status).toBe('APPROVED');
     // …and its members join the project team right away.
     expect(
-      cr.body.item.members.some((m: { id: string }) => m.id === ids.salesEmployee),
+      cr.body.item.members.some((m: { id: string }) => m.id === ids.techEmployee),
     ).toBe(true);
 
-    const denied = await techManager
+    const denied = await salesManager
       .post(`/api/projects/${taskHostProjectId}/change-requests`)
       .send({ title: 'Sneak CR', changeType: 'SCOPE', priority: 'LOW', additionalHours: 5 });
     expect(denied.status).toBe(403);
   });
 
-  it("manager cannot view another department's project details", async () => {
-    const techProjects = await techManager.get('/api/projects');
-    const techProjectId = techProjects.body.items[0].id;
-    const denied = await salesManager.get(`/api/projects/${techProjectId}`);
+  it("manager cannot view a project from another department they did not file", async () => {
+    const denied = await salesManager.get(`/api/projects/${taskHostProjectId}`);
     expect(denied.status).toBe(403);
-    const allowed = await ceo.get(`/api/projects/${techProjectId}`);
+    const allowed = await ceo.get(`/api/projects/${taskHostProjectId}`);
     expect(allowed.status).toBe(200);
   });
 });
@@ -1161,7 +1215,7 @@ describe('team lead scoping', () => {
 
   it('project data is scoped: no commercial figures, no other people\'s hours', async () => {
     // A project with real money on it and two people allocated.
-    const proj = await salesManager.post('/api/projects').send({
+    const proj = await techManager.post('/api/projects').send({
       name: 'Scoping Project',
       totalHours: 100,
       value: 500000,
@@ -1170,8 +1224,8 @@ describe('team lead scoping', () => {
           name: 'Phase 1',
           hours: 60,
           team: [
-            { userId: ids.salesEmployee, hours: 30 },
-            { userId: ids.salesManager, hours: 30 },
+            { userId: ids.techEmployee, hours: 30 },
+            { userId: ids.techManager, hours: 30 },
           ],
         },
       ],
@@ -1181,7 +1235,7 @@ describe('team lead scoping', () => {
     expect(proj.body.item.value).toBe(500000);
     expect(proj.body.item.milestones[0].allocations).toHaveLength(2);
 
-    const res = await salesEmployee.get('/api/my/projects');
+    const res = await techEmployee.get('/api/my/projects');
     expect(res.status).toBe(200);
     const scoped = res.body.items.find((p: { name: string }) => p.name === 'Scoping Project');
     expect(scoped).toBeDefined();
@@ -1192,7 +1246,7 @@ describe('team lead scoping', () => {
       (m: { allocations: Array<{ userId: string }> }) => m.allocations,
     );
     expect(allocated).toHaveLength(1);
-    expect(allocated[0].userId).toBe(ids.salesEmployee);
+    expect(allocated[0].userId).toBe(ids.techEmployee);
 
     // Change-request prices are stripped the same way.
     const withCr = res.body.items.find(
@@ -1208,9 +1262,9 @@ describe('team lead scoping', () => {
   });
 
   it("a lead sees their team's projects, with the team's allocations", async () => {
-    const res = await salesTeamLead.get('/api/my/projects');
+    const res = await techTeamLead.get('/api/my/projects');
     expect(res.status).toBe(200);
-    // Vikram is not personally assigned to anything — these come from Amit.
+    // Ananya is not personally assigned to anything — these come from Arjun.
     expect(res.body.items.length).toBeGreaterThan(0);
 
     const allocationOwners = res.body.items.flatMap(
@@ -1221,10 +1275,10 @@ describe('team lead scoping', () => {
     // Only the lead and their reports — the manager's own hours stay hidden.
     expect(
       allocationOwners.every(
-        (id: string) => id === ids.salesEmployee || id === ids.salesTeamLead,
+        (id: string) => id === ids.techEmployee || id === ids.techTeamLead,
       ),
     ).toBe(true);
-    expect(allocationOwners).not.toContain(ids.salesManager);
+    expect(allocationOwners).not.toContain(ids.techManager);
     for (const p of res.body.items) expect(p.value).toBeNull();
   });
 
@@ -1267,16 +1321,27 @@ describe('team lead scoping', () => {
 
   it('CEO can appoint a team lead and place an employee under them', async () => {
     const created = await ceo.post('/api/employees').send({
-      name: 'Ananya Rao',
-      email: 'tech.tl@test.com',
+      name: 'Meera Nair',
+      email: 'tech.tl2@test.com',
       role: 'TEAM_LEAD',
       departmentId: ids.technology,
     });
     expect(created.status).toBe(201);
     expect(created.body.item.role).toBe('TEAM_LEAD');
 
+    // A new hire, not one of the seeded delivery people: `teamLeadIds`
+    // replaces the whole set, so moving an existing member here would quietly
+    // pull them out of the team the later delivery tests rely on.
+    const hire = await ceo.post('/api/employees').send({
+      name: 'New Delivery Hire',
+      email: 'tech.hire@test.com',
+      role: 'EMPLOYEE',
+      departmentId: ids.technology,
+    });
+    expect(hire.status).toBe(201);
+
     const placed = await ceo
-      .patch(`/api/employees/${ids.techEmployee}`)
+      .patch(`/api/employees/${hire.body.item.id}`)
       .send({ teamLeadIds: [created.body.item.id] });
     expect(placed.status).toBe(200);
     expect(placed.body.item.teamLeads[0].id).toBe(created.body.item.id);
@@ -1290,7 +1355,7 @@ describe('team lead scoping', () => {
     expect(byManager.status).toBe(201);
     expect(byManager.body.item.manager.id).toBe(ids.salesManager);
 
-    // A lead from another department is rejected.
+    // A lead from another department is rejected — Meera is technology's.
     const crossDept = await ceo
       .patch(`/api/employees/${ids.salesEmployee}`)
       .send({ teamLeadIds: [created.body.item.id] });
@@ -1300,11 +1365,11 @@ describe('team lead scoping', () => {
 
 describe('project hours roll-up', () => {
   it('books fractional hours without rounding them away', async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Rollup Project',
       totalHours: 100,
       milestones: [
-        { name: 'Phase 1', hours: 40, team: [{ userId: ids.salesEmployee, hours: 40 }] },
+        { name: 'Phase 1', hours: 40, team: [{ userId: ids.techEmployee, hours: 40 }] },
       ],
     });
     expect(project.status).toBe(201);
@@ -1313,34 +1378,34 @@ describe('project hours roll-up', () => {
 
     // A quarter of an hour is the smallest step the form allows. Rounding it to
     // a whole hour used to drop it entirely, so progress never moved.
-    await salesEmployee.post('/api/workday/start');
-    const ended = await salesEmployee.post('/api/workday/end').send({
+    await techEmployee.post('/api/workday/start');
+    const ended = await techEmployee.post('/api/workday/end').send({
       allocations: [{ projectId, hours: 0.25, description: 'quick fix' }],
     });
     expect(ended.status).toBe(200);
 
-    const after = await salesManager.get(`/api/projects/${projectId}`);
+    const after = await techManager.get(`/api/projects/${projectId}`);
     expect(after.body.item.usedHours).toBe(0.25);
   });
 
   it('keeps used hours in step with the time logs behind them', async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Rollup Project Two',
       totalHours: 100,
       milestones: [
-        { name: 'Phase 1', hours: 40, team: [{ userId: ids.salesManager, hours: 40 }] },
+        { name: 'Phase 1', hours: 40, team: [{ userId: ids.techManager, hours: 40 }] },
       ],
     });
     const projectId = project.body.item.id;
 
     // The manager books their own day against the project.
-    await salesManager.post('/api/workday/start');
-    const ended = await salesManager.post('/api/workday/end').send({
+    await techManager.post('/api/workday/start');
+    const ended = await techManager.post('/api/workday/end').send({
       allocations: [{ projectId, hours: 0.5 }],
     });
     expect(ended.status).toBe(200);
 
-    const after = await salesManager.get(`/api/projects/${projectId}`);
+    const after = await techManager.get(`/api/projects/${projectId}`);
     // 0.5 exactly — not 0 (rounded down) and not 1 (rounded up).
     expect(after.body.item.usedHours).toBe(0.5);
   });
@@ -1348,97 +1413,95 @@ describe('project hours roll-up', () => {
 
 describe('team lead task creation', () => {
   it('creates work for their own team, inside their own department', async () => {
-    // Vikram's team is Amit. Give the milestone a team so the hour rules pass.
-    const project = await salesManager.post('/api/projects').send({
+    // Ananya's team is Arjun. Give the milestone a team so the hour rules pass.
+    const project = await techManager.post('/api/projects').send({
       name: 'Lead Created Work',
       totalHours: 60,
       milestones: [
-        { name: 'Sprint 1', hours: 30, team: [{ userId: ids.salesEmployee, hours: 30 }] },
+        { name: 'Sprint 1', hours: 30, team: [{ userId: ids.techEmployee, hours: 30 }] },
       ],
     });
     expect(project.status).toBe(201);
     const projectId = project.body.item.id;
     const milestoneId = project.body.item.milestones[0].id;
 
-    const created = await salesTeamLead.post('/api/my/team/tasks').send({
+    const created = await techTeamLead.post('/api/my/team/tasks').send({
       title: 'Lead assigned this',
       projectId,
       milestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
       priority: 'HIGH',
       allocatedHours: 5,
     });
     expect(created.status).toBe(201);
-    expect(created.body.item.assignee.id).toBe(ids.salesEmployee);
-    expect(created.body.item.departmentName).toBe('Sales');
+    expect(created.body.item.assignee.id).toBe(ids.techEmployee);
+    expect(created.body.item.departmentName).toBe('Technology');
 
     // The assignee sees it straight away.
-    const mine = await salesEmployee.get('/api/my/tasks?page=1&pageSize=100');
+    const mine = await techEmployee.get('/api/my/tasks?page=1&pageSize=100');
     expect(
       mine.body.items.some((t: { title: string }) => t.title === 'Lead assigned this'),
     ).toBe(true);
   });
 
   it('cannot assign outside their team, or reach another department', async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Lead Scope Project',
       totalHours: 40,
       milestones: [
-        { name: 'Sprint 1', hours: 20, team: [{ userId: ids.salesManager, hours: 20 }] },
+        { name: 'Sprint 1', hours: 20, team: [{ userId: ids.techManager, hours: 20 }] },
       ],
     });
     const projectId = project.body.item.id;
     const milestoneId = project.body.item.milestones[0].id;
 
     // The manager is in the department but does not report to the lead.
-    const outsider = await salesTeamLead.post('/api/my/team/tasks').send({
+    const outsider = await techTeamLead.post('/api/my/team/tasks').send({
       title: 'Not my team',
       projectId,
       milestoneId,
-      assigneeId: ids.salesManager,
+      assigneeId: ids.techManager,
     });
     expect(outsider.status).toBe(403);
 
-    // A Technology project is out of reach entirely.
-    const techProjects = await techManager.get('/api/projects?page=1&pageSize=1');
-    const techProjectId = techProjects.body.items[0].id;
-    const foreign = await salesTeamLead.post('/api/my/team/tasks').send({
+    // A project outside the delivery department is out of reach entirely.
+    const foreign = await techTeamLead.post('/api/my/team/tasks').send({
       title: 'Wrong department',
-      projectId: techProjectId,
+      projectId: ids.salesProject,
       milestoneId,
     });
     expect(foreign.status).toBe(403);
   });
 
   it("edits and moves the team's work, within the lead's reach", async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Lead Edit Project',
       totalHours: 60,
       milestones: [
-        { name: 'Sprint 1', hours: 30, team: [{ userId: ids.salesEmployee, hours: 30 }] },
+        { name: 'Sprint 1', hours: 30, team: [{ userId: ids.techEmployee, hours: 30 }] },
       ],
     });
     const projectId = project.body.item.id;
     const milestoneId = project.body.item.milestones[0].id;
 
-    const created = await salesTeamLead.post('/api/my/team/tasks').send({
+    const created = await techTeamLead.post('/api/my/team/tasks').send({
       title: 'Needs a rename',
       projectId,
       milestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
     });
     expect(created.status).toBe(201);
     const taskId = created.body.item.id;
 
     // Moving it to another stage — what dragging the card does.
-    const moved = await salesTeamLead
+    const moved = await techTeamLead
       .patch(`/api/my/team/tasks/${taskId}`)
       .send({ status: 'REVIEW' });
     expect(moved.status).toBe(200);
     expect(moved.body.item.status).toBe('REVIEW');
 
     // And a full edit.
-    const edited = await salesTeamLead.patch(`/api/my/team/tasks/${taskId}`).send({
+    const edited = await techTeamLead.patch(`/api/my/team/tasks/${taskId}`).send({
       title: 'Renamed by the lead',
       priority: 'CRITICAL',
       allocatedHours: 4,
@@ -1448,26 +1511,26 @@ describe('team lead task creation', () => {
     expect(edited.body.item.priority).toBe('CRITICAL');
 
     // Reassigning outside the team is refused.
-    const outside = await salesTeamLead
+    const outside = await techTeamLead
       .patch(`/api/my/team/tasks/${taskId}`)
-      .send({ assigneeId: ids.salesManager });
+      .send({ assigneeId: ids.techManager });
     expect(outside.status).toBe(403);
 
     // A task belonging to another team reads as missing.
-    const foreign = await salesTeamLead
-      .patch(`/api/my/team/tasks/${ids.techTask}`)
+    const foreign = await techTeamLead
+      .patch(`/api/my/team/tasks/${ids.salesTask}`)
       .send({ status: 'DONE' });
     expect(foreign.status).toBe(404);
 
     // The employee still cannot use the lead's door.
-    const byEmployee = await salesEmployee
+    const byEmployee = await techEmployee
       .patch(`/api/my/team/tasks/${taskId}`)
       .send({ status: 'DONE' });
     expect(byEmployee.status).toBe(403);
   });
 
   it('is closed to employees, and the manager task API stays closed to leads', async () => {
-    const byEmployee = await salesEmployee.post('/api/my/team/tasks').send({
+    const byEmployee = await techEmployee.post('/api/my/team/tasks').send({
       title: 'nope',
       projectId: 'x',
       milestoneId: 'y',
@@ -1475,7 +1538,7 @@ describe('team lead task creation', () => {
     expect(byEmployee.status).toBe(403);
 
     // A lead still cannot use the department-wide task API.
-    const viaManagerApi = await salesTeamLead.post('/api/tasks').send({
+    const viaManagerApi = await techTeamLead.post('/api/tasks').send({
       title: 'nope',
       projectId: 'x',
       milestoneId: 'y',
@@ -1518,20 +1581,20 @@ describe('end-of-day reporting limits', () => {
 
 describe('work report visibility', () => {
   it("a supervisor can read a member's booked entries, an employee cannot", async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Report Visibility Project',
       totalHours: 50,
       milestones: [
-        { name: 'Phase 1', hours: 20, team: [{ userId: ids.salesEmployee, hours: 20 }] },
+        { name: 'Phase 1', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] },
       ],
     });
     const projectId = project.body.item.id;
 
     // An earlier test may have already closed today's workday — there is one
     // per person per day, so start from a clean slate.
-    await prisma.workday.deleteMany({ where: { userId: ids.salesEmployee } });
-    await salesEmployee.post('/api/workday/start');
-    const ended = await salesEmployee.post('/api/workday/end').send({
+    await prisma.workday.deleteMany({ where: { userId: ids.techEmployee } });
+    await techEmployee.post('/api/workday/start');
+    const ended = await techEmployee.post('/api/workday/end').send({
       allocations: [
         { projectId, hours: 0.25, description: 'client call' },
         { hours: 0.25, description: 'team standup' },
@@ -1540,9 +1603,9 @@ describe('work report visibility', () => {
     expect(ended.status).toBe(200);
 
     // The manager sees the entries, not just the totals.
-    const seen = await salesManager.get(`/api/workday/member/${ids.salesEmployee}`);
+    const seen = await techManager.get(`/api/workday/member/${ids.techEmployee}`);
     expect(seen.status).toBe(200);
-    expect(seen.body.user.id).toBe(ids.salesEmployee);
+    expect(seen.body.user.id).toBe(ids.techEmployee);
     const logs = seen.body.items.flatMap(
       (d: { logs: Array<{ description: string | null; projectName: string | null }> }) => d.logs,
     );
@@ -1556,11 +1619,11 @@ describe('work report visibility', () => {
     expect(internal.projectName).toBeNull();
 
     // The team lead sees their own report too.
-    const byLead = await salesTeamLead.get(`/api/workday/member/${ids.salesEmployee}`);
+    const byLead = await techTeamLead.get(`/api/workday/member/${ids.techEmployee}`);
     expect(byLead.status).toBe(200);
 
     // A peer employee cannot.
-    const denied = await salesEmployee.get(`/api/workday/member/${ids.salesManager}`);
+    const denied = await techEmployee.get(`/api/workday/member/${ids.techManager}`);
     expect(denied.status).toBe(403);
 
     // And a manager cannot reach outside their department.
@@ -1640,22 +1703,22 @@ describe('task vocabulary', () => {
 
   it('is readable by everyone but only supervisors can extend it', async () => {
     // An employee has to render the status dropdown on their own tasks.
-    const read = await salesEmployee.get('/api/task-options');
+    const read = await techEmployee.get('/api/task-options');
     expect(read.status).toBe(200);
     expect(read.body.statuses).toContain('TODO');
     expect(read.body.priorities).toContain('CRITICAL');
 
-    const empAdd = await salesEmployee
+    const empAdd = await techEmployee
       .post('/api/task-options')
       .send({ kind: 'STATUS', value: 'Blocked' });
     expect(empAdd.status).toBe(403);
 
-    const tlAdd = await salesTeamLead
+    const tlAdd = await techTeamLead
       .post('/api/task-options')
       .send({ kind: 'PRIORITY', value: 'Nice to have' });
     expect(tlAdd.status).toBe(201);
 
-    const mgrAdd = await salesManager
+    const mgrAdd = await techManager
       .post('/api/task-options')
       .send({ kind: 'STATUS', value: 'Blocked' });
     expect(mgrAdd.status).toBe(201);
@@ -1672,18 +1735,18 @@ describe('task vocabulary', () => {
   });
 
   it('accepts a task on a custom status and rejects an unknown one', async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Vocabulary Project',
       totalHours: 40,
       milestones: [
-        { name: 'Phase 1', hours: 20, team: [{ userId: ids.salesEmployee, hours: 20 }] },
+        { name: 'Phase 1', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] },
       ],
     });
     expect(project.status).toBe(201);
     const projectId = project.body.item.id;
     const milestoneId = project.body.item.milestones[0].id;
 
-    const ok = await salesManager.post('/api/tasks').send({
+    const ok = await techManager.post('/api/tasks').send({
       title: 'Waiting on the client',
       projectId,
       milestoneId,
@@ -1694,7 +1757,7 @@ describe('task vocabulary', () => {
     expect(ok.body.item.status).toBe('Blocked');
     expect(ok.body.item.priority).toBe('Nice to have');
 
-    const bad = await salesManager.post('/api/tasks').send({
+    const bad = await techManager.post('/api/tasks').send({
       title: 'Nonsense status',
       projectId,
       milestoneId,
@@ -1703,53 +1766,562 @@ describe('task vocabulary', () => {
     expect(bad.status).toBe(422);
 
     // A custom status counts as work in progress, so the milestone started.
-    const fresh = await salesManager.get(`/api/projects/${projectId}`);
+    const fresh = await techManager.get(`/api/projects/${projectId}`);
     expect(fresh.body.item.milestones[0].status).toBe('IN_PROGRESS');
   });
 
   it('renames carry tasks across, and in-use values cannot be removed', async () => {
-    const blocked = await salesManager.delete(`/api/task-options/${statusId}`);
+    const blocked = await techManager.delete(`/api/task-options/${statusId}`);
     expect(blocked.status).toBe(422);
     expect(blocked.body.error.message).toContain('task');
 
-    const renamed = await salesManager
+    const renamed = await techManager
       .patch(`/api/task-options/${statusId}`)
       .send({ value: 'On Hold' });
     expect(renamed.status).toBe(200);
     expect(renamed.body.statuses).toContain('On Hold');
     expect(renamed.body.statuses).not.toContain('Blocked');
 
-    const tasks = await salesManager.get('/api/tasks?page=1&pageSize=100');
+    const tasks = await techManager.get('/api/tasks?page=1&pageSize=100');
     const moved = tasks.body.items.find(
       (t: { title: string }) => t.title === 'Waiting on the client',
     );
     expect(moved.status).toBe('On Hold');
 
     // Built-ins have no row behind them, so they can never be reached.
-    const builtIn = await salesManager.delete('/api/task-options/DONE');
+    const builtIn = await techManager.delete('/api/task-options/DONE');
     expect(builtIn.status).toBe(404);
 
     // An employee cannot rename or remove anything either.
-    const empEdit = await salesEmployee
+    const empEdit = await techEmployee
       .patch(`/api/task-options/${statusId}`)
       .send({ value: 'Nope' });
     expect(empEdit.status).toBe(403);
   });
 
   it('an employee can move their own task onto a custom status', async () => {
-    const mine = await salesEmployee.get('/api/my/tasks');
+    const mine = await techEmployee.get('/api/my/tasks');
     const target = mine.body.items[0];
     if (!target) return;
-    const res = await salesEmployee
+    const res = await techEmployee
       .patch(`/api/my/tasks/${target.id}`)
       .send({ status: 'On Hold' });
     expect(res.status).toBe(200);
     expect(res.body.item.status).toBe('On Hold');
 
-    const bad = await salesEmployee
+    const bad = await techEmployee
       .patch(`/api/my/tasks/${target.id}`)
       .send({ status: 'Invented' });
     expect(bad.status).toBe(422);
+  });
+});
+
+describe('project documents', () => {
+  it('separates what came with the deal from what we uploaded', async () => {
+    const lead = await techManager.post('/api/leads').send({
+      name: 'Docs Test',
+      company: 'Docwell Ltd',
+      phone: '9812340077',
+      attachmentName: 'RFP.pdf',
+      attachmentUrl: 'data:application/pdf;base64,JVBERi0xLjQK',
+    });
+    expect(lead.status).toBe(201);
+    const leadId = lead.body.item.id;
+
+    await techManager.post(`/api/leads/${leadId}/activities`).send({
+      type: 'EMAIL',
+      status: 'SENT',
+      note: 'Proposal sent',
+      attachmentName: 'Proposal-v2.pdf',
+      attachmentUrl: 'data:application/pdf;base64,JVBERi0xLjQK',
+    });
+
+    const project = await techManager.post('/api/projects').send({
+      name: 'Docwell Delivery',
+      totalHours: 40,
+      leadId,
+      milestones: [
+        { name: 'Phase 1', hours: 40, team: [{ userId: ids.techEmployee, hours: 40 }] },
+      ],
+    });
+    expect(project.status).toBe(201);
+    const projectId = project.body.item.id;
+
+    // Everything the deal arrived with, read through the lead rather than
+    // copied — a copy would drift the moment the lead's file was replaced.
+    const inherited = project.body.item.leadDocuments;
+    expect(inherited.map((d: { name: string }) => d.name).sort()).toEqual([
+      'Proposal-v2.pdf',
+      'RFP.pdf',
+    ]);
+    expect(inherited.every((d: { url: string }) => d.url.includes('base64,'))).toBe(true);
+    // Each one says where on the lead it came from.
+    expect(
+      inherited.find((d: { name: string }) => d.name === 'RFP.pdf').source,
+    ).toContain(lead.body.item.code);
+
+    // A file we upload has to say what it is: "scan_002.pdf" names nothing.
+    const unlabelled = await techManager
+      .post(`/api/projects/${projectId}/documents`)
+      .send({
+        name: 'scan_002.pdf',
+        url: 'data:application/pdf;base64,JVBERi0xLjQK',
+        size: 1200,
+      });
+    expect(unlabelled.status).toBe(422);
+
+    const labelled = await techManager
+      .post(`/api/projects/${projectId}/documents`)
+      .send({
+        name: 'scan_002.pdf',
+        label: 'Signed SOW',
+        url: 'data:application/pdf;base64,JVBERi0xLjQK',
+        size: 1200,
+      });
+    expect(labelled.status).toBe(201);
+    expect(labelled.body.item.documents).toHaveLength(1);
+    expect(labelled.body.item.documents[0].label).toBe('Signed SOW');
+    expect(labelled.body.item.documents[0].name).toBe('scan_002.pdf');
+    // The two lists stay separate — an inherited file is not an upload.
+    expect(labelled.body.item.leadDocuments).toHaveLength(2);
+
+    // A project with no lead simply has nothing inherited.
+    const internal = await ceo.post('/api/projects').send({
+      name: 'No Lead Project',
+      totalHours: 10,
+      departmentId: ids.hr,
+      milestones: [],
+    });
+    expect(internal.body.item.leadDocuments).toEqual([]);
+
+    await prisma.project.deleteMany({
+      where: { id: { in: [projectId, internal.body.item.id] } },
+    });
+    await prisma.lead.delete({ where: { id: leadId } });
+  });
+});
+
+describe("a task's own history", () => {
+  it('records what changed, who changed it, and how long it sat', async () => {
+    const created = await techManager.post('/api/tasks').send({
+      title: 'History probe',
+      projectId: taskHostProjectId,
+      milestoneId: taskHostMilestoneId,
+      assigneeId: ids.techEmployee,
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.body.item.id;
+
+    await techManager.patch(`/api/tasks/${taskId}`).send({ status: 'IN_PROGRESS' });
+    await techManager.patch(`/api/tasks/${taskId}`).send({ priority: 'HIGH' });
+
+    const res = await techManager.get(`/api/tasks/${taskId}/activity`);
+    expect(res.status).toBe(200);
+    const item = res.body.item;
+
+    expect(item.task.id).toBe(taskId);
+    // Newest first, so the most recent change reads at the top.
+    expect(new Date(item.entries[0].createdAt).getTime()).toBeGreaterThanOrEqual(
+      new Date(item.entries[item.entries.length - 1].createdAt).getTime(),
+    );
+
+    // The status move carries a from → to, and the actor's name.
+    const statusMove = item.entries.find(
+      (e: { changes: Array<{ field: string }> }) =>
+        e.changes.some((c) => c.field === 'status'),
+    );
+    expect(statusMove).toBeDefined();
+    expect(statusMove.userName).toContain('Priya');
+    const change = statusMove.changes.find((c: { field: string }) => c.field === 'status');
+    expect(change.from).toBe('TODO');
+    expect(change.to).toBe('IN_PROGRESS');
+    // How long it sat in the status it left — the number people ask about.
+    expect(typeof statusMove.heldMs).toBe('number');
+    expect(statusMove.heldMs).toBeGreaterThanOrEqual(0);
+
+    // A change that is not a status move has no dwell time to report.
+    const priorityMove = item.entries.find(
+      (e: { changes: Array<{ field: string }> }) =>
+        e.changes.some((c) => c.field === 'priority') &&
+        !e.changes.some((c) => c.field === 'status'),
+    );
+    expect(priorityMove.heldMs).toBeNull();
+
+    expect(item.inCurrentStatusMs).toBeGreaterThanOrEqual(0);
+    expect(item.bookedHours).toBe(0);
+
+    await prisma.task.delete({ where: { id: taskId } });
+  });
+
+  it('will not let a deadline move without a stated reason', async () => {
+    const created = await techManager.post('/api/tasks').send({
+      title: 'Deadline probe',
+      projectId: taskHostProjectId,
+      milestoneId: taskHostMilestoneId,
+      assigneeId: ids.techEmployee,
+      dueDate: '2026-09-01T00:00:00.000Z',
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.body.item.id;
+
+    const bare = await techManager
+      .patch(`/api/tasks/${taskId}`)
+      .send({ dueDate: '2026-09-15T00:00:00.000Z' });
+    expect(bare.status).toBe(422);
+    expect(bare.body.error.message).toContain('why');
+
+    // A due date is a day, so the same day at a different time is not a
+    // change and is not interrogated.
+    const sameDay = await techManager
+      .patch(`/api/tasks/${taskId}`)
+      .send({ dueDate: '2026-09-01T17:30:00.000Z', priority: 'HIGH' });
+    expect(sameDay.status).toBe(200);
+
+    const withReason = await techManager.patch(`/api/tasks/${taskId}`).send({
+      dueDate: '2026-09-15T00:00:00.000Z',
+      dueDateReason: 'Client pushed the review by two weeks',
+    });
+    expect(withReason.status).toBe(200);
+
+    // The reason lands in the history, beside the change it explains.
+    const history = await techManager.get(`/api/tasks/${taskId}/activity`);
+    const move = history.body.item.entries.find(
+      (e: { changes: Array<{ field: string }> }) =>
+        e.changes.some((c) => c.field === 'dueDateReason'),
+    );
+    expect(move).toBeDefined();
+    expect(
+      move.changes.find((c: { field: string }) => c.field === 'dueDateReason').to,
+    ).toContain('two weeks');
+    // …and so does the date itself, as a real change this time.
+    expect(move.changes.some((c: { field: string }) => c.field === 'dueDate')).toBe(true);
+
+    // The stored value is pinned to the start of the day, so a task saved
+    // twice does not read as edited.
+    const stored = await prisma.task.findUniqueOrThrow({
+      where: { id: taskId },
+      select: { dueDate: true },
+    });
+    expect(stored.dueDate?.getHours()).toBe(0);
+    expect(stored.dueDate?.getMinutes()).toBe(0);
+
+    await prisma.task.delete({ where: { id: taskId } });
+  });
+
+  it('is readable by everyone the task belongs to, and nobody else', async () => {
+    const created = await techManager.post('/api/tasks').send({
+      title: 'Whose history',
+      projectId: taskHostProjectId,
+      milestoneId: taskHostMilestoneId,
+      assigneeId: ids.techEmployee,
+    });
+    const taskId = created.body.item.id;
+
+    // The person doing the work, their lead, their manager, and the CEO.
+    for (const agent of [techEmployee, techTeamLead, techManager, ceo]) {
+      expect((await agent.get(`/api/tasks/${taskId}/activity`)).status).toBe(200);
+    }
+
+    // Another department's manager cannot, and neither can an unrelated
+    // employee — a missing task and a forbidden one read the same, so an id
+    // reveals nothing either way.
+    expect((await salesManager.get(`/api/tasks/${taskId}/activity`)).status).toBe(404);
+    expect((await salesEmployee.get(`/api/tasks/${taskId}/activity`)).status).toBe(404);
+
+    expect(
+      (await request(app).get(`/api/tasks/${taskId}/activity`)).status,
+    ).toBe(401);
+
+    await prisma.task.delete({ where: { id: taskId } });
+  });
+});
+
+describe('winning a lead', () => {
+  it('refuses to mark one won until there is a project for it', async () => {
+    const lead = await salesManager.post('/api/leads').send({
+      name: 'Rakesh Sharma',
+      company: 'Vertex Systems',
+      email: 'rakesh@vertex.in',
+      phone: '9871200034',
+      value: 500000,
+    });
+    expect(lead.status).toBe(201);
+    const leadId = lead.body.item.id;
+
+    const early = await salesManager
+      .patch(`/api/leads/${leadId}`)
+      .send({ stage: 'WON' });
+    expect(early.status).toBe(422);
+    expect(early.body.error.message).toContain('project');
+
+    // The stage did not move on the way out.
+    const still = await salesManager.get(`/api/leads/${leadId}`);
+    expect(still.body.item.stage).not.toBe('WON');
+
+    // Converting is one act: project created, lead won, the two linked.
+    const converted = await salesManager.post('/api/projects').send({
+      name: 'Vertex ERP Rollout',
+      totalHours: 200,
+      value: 500000,
+      leadId,
+      // A client name in the body is ignored — it comes from the lead, so one
+      // client cannot become two records through a typo.
+      clientName: 'Typed By Hand',
+      // Sales wins it, the delivery team builds it — so the milestone team is
+      // technology's people, not the sales manager's own.
+      milestones: [
+        { name: 'Phase 1', hours: 200, team: [{ userId: ids.techEmployee, hours: 200 }] },
+      ],
+    });
+    expect(converted.status).toBe(201);
+    const project = converted.body.item;
+    expect(project.department.id).toBe(ids.technology);
+    expect(project.clientName).toBe('Vertex Systems');
+    expect(project.clientContact).toBe('Rakesh Sharma');
+    expect(project.clientPhone).toBe('9871200034');
+    expect(project.clientEmail).toBe('rakesh@vertex.in');
+    expect(project.lead.id).toBe(leadId);
+
+    const won = await salesManager.get(`/api/leads/${leadId}`);
+    expect(won.body.item.stage).toBe('WON');
+    expect(won.body.item.project.id).toBe(project.id);
+    // The timeline says where the deal went.
+    expect(
+      won.body.item.activities.some((a: { note: string | null }) =>
+        a.note?.includes(project.code),
+      ),
+    ).toBe(true);
+
+    // One project per lead: converting again would count the deal twice.
+    const twice = await salesManager.post('/api/projects').send({
+      name: 'Vertex Again',
+      totalHours: 10,
+      leadId,
+      milestones: [],
+    });
+    expect(twice.status).toBe(422);
+    expect(twice.body.error.message).toContain(project.code);
+
+    // A manager from another department is not blocked on department alone —
+    // sales wins the deal, someone else delivers it — but this one is already
+    // converted, so it is refused for that reason instead.
+    const outsider = await techManager.post('/api/projects').send({
+      name: 'Not Mine',
+      totalHours: 10,
+      leadId,
+      milestones: [],
+    });
+    expect(outsider.status).toBe(422);
+    expect(outsider.body.error.message).toContain(project.code);
+
+    // A won lead still saves normally — the rule is about entering WON.
+    const edit = await salesManager
+      .patch(`/api/leads/${leadId}`)
+      .send({ priority: 'HIGH' });
+    expect(edit.status).toBe(200);
+    expect(edit.body.item.stage).toBe('WON');
+
+    await prisma.project.delete({ where: { id: project.id } });
+    await prisma.lead.delete({ where: { id: leadId } });
+  });
+
+  it('offers convertible leads to whoever builds the project, wherever they sit', async () => {
+    const lead = await salesManager.post('/api/leads').send({
+      name: 'Cross Dept',
+      company: 'Bridge Corp',
+      phone: '9871200077',
+    });
+    const leadId = lead.body.item.id;
+
+    // A technology manager delivers what sales wins, so the lead has to be
+    // reachable from their side even though it lives in another department.
+    const list = await techManager.get('/api/leads/convertible');
+    expect(list.status).toBe(200);
+    expect(list.body.items.map((l: { id: string }) => l.id)).toContain(leadId);
+
+    const built = await techManager.post('/api/projects').send({
+      name: 'Bridge Delivery',
+      totalHours: 50,
+      leadId,
+      milestones: [
+        { name: 'Build', hours: 50, team: [{ userId: ids.techEmployee, hours: 50 }] },
+      ],
+    });
+    expect(built.status).toBe(201);
+    // The project sits in the builder's department; the lead stays in sales.
+    expect(built.body.item.department.id).toBe(ids.technology);
+    expect(built.body.item.lead.id).toBe(leadId);
+    expect(built.body.item.clientName).toBe('Bridge Corp');
+
+    // Once converted it drops out of the picker — it cannot be won twice.
+    const after = await techManager.get('/api/leads/convertible');
+    expect(after.body.items.map((l: { id: string }) => l.id)).not.toContain(leadId);
+
+    // The picker is for people who can create a project.
+    expect((await salesEmployee.get('/api/leads/convertible')).status).toBe(403);
+    expect((await salesTeamLead.get('/api/leads/convertible')).status).toBe(403);
+
+    // A project with no lead at all is still allowed — internal work exists.
+    const internal = await ceo.post('/api/projects').send({
+      name: 'Internal Handbook',
+      clientName: 'Internal',
+      totalHours: 20,
+      departmentId: ids.hr,
+      milestones: [],
+    });
+    expect(internal.status).toBe(201);
+    expect(internal.body.item.lead).toBeNull();
+    expect(internal.body.item.clientName).toBe('Internal');
+
+    await prisma.project.deleteMany({
+      where: { id: { in: [built.body.item.id, internal.body.item.id] } },
+    });
+    await prisma.lead.delete({ where: { id: leadId } });
+  });
+
+  it('will not convert a lost lead', async () => {
+    const lead = await salesManager.post('/api/leads').send({
+      name: 'Gone Away',
+      phone: '9871200099',
+    });
+    await salesManager
+      .patch(`/api/leads/${lead.body.item.id}`)
+      .send({ stage: 'LOST', lostReason: 'Went elsewhere' });
+
+    const res = await salesManager.post('/api/projects').send({
+      name: 'Dead Deal',
+      totalHours: 10,
+      leadId: lead.body.item.id,
+      milestones: [],
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.message).toContain('lost');
+
+    await prisma.lead.delete({ where: { id: lead.body.item.id } });
+  });
+});
+
+describe('creating a lead', () => {
+  it('lands in sales without asking, and remembers who entered it', async () => {
+    // The form no longer carries a department; the server decides.
+    const byManager = await salesManager.post('/api/leads').send({
+      name: 'Probe One',
+      phone: '9990000001',
+    });
+    expect(byManager.status).toBe(201);
+    expect(byManager.body.item.departmentId).toBe(ids.sales);
+    expect(byManager.body.item.createdBy.id).toBe(ids.salesManager);
+    // Whoever fills the form owns it unless they say otherwise.
+    expect(byManager.body.item.assignee.id).toBe(ids.salesManager);
+
+    // A department in the body is not a knob any more — it is ignored, not
+    // obeyed, so an old client cannot file a lead somewhere else.
+    const sneaky = await salesManager.post('/api/leads').send({
+      name: 'Probe Two',
+      phone: '9990000002',
+      departmentId: ids.technology,
+    });
+    expect(sneaky.status).toBe(201);
+    expect(sneaky.body.item.departmentId).toBe(ids.sales);
+
+    // The CEO has no department of their own, so theirs lands in sales too.
+    const byCeo = await ceo.post('/api/leads').send({
+      name: 'Probe Three',
+      phone: '9990000003',
+    });
+    expect(byCeo.status).toBe(201);
+    expect(byCeo.body.item.departmentId).toBe(ids.sales);
+    expect(byCeo.body.item.createdBy.id).toBeDefined();
+    // …but they are not in the pipeline, so it starts unowned rather than
+    // pointing at somebody who cannot work it.
+    expect(byCeo.body.item.assignee).toBeNull();
+
+    // Handing it on changes the owner and nothing else.
+    const reassigned = await salesManager
+      .patch(`/api/leads/${byManager.body.item.id}`)
+      .send({ assigneeId: ids.salesEmployee });
+    expect(reassigned.status).toBe(200);
+    expect(reassigned.body.item.assignee.id).toBe(ids.salesEmployee);
+    expect(reassigned.body.item.createdBy.id).toBe(ids.salesManager);
+
+    // Creator is not writable — an unknown key is dropped, never applied.
+    const tamper = await salesManager
+      .patch(`/api/leads/${byManager.body.item.id}`)
+      .send({ createdById: ids.salesEmployee });
+    expect(tamper.status).toBe(200);
+    expect(tamper.body.item.createdBy.id).toBe(ids.salesManager);
+
+    for (const id of [byManager.body.item.id, sneaky.body.item.id, byCeo.body.item.id]) {
+      await prisma.lead.delete({ where: { id } });
+    }
+  });
+
+  it('keeps one lead per mobile number, however it is typed', async () => {
+    const first = await salesManager.post('/api/leads').send({
+      name: 'Ravi Nair',
+      company: 'Fresh Co',
+      phone: '9000011122',
+    });
+    expect(first.status).toBe(201);
+
+    // The same number again, under a different name and company.
+    const again = await salesManager.post('/api/leads').send({
+      name: 'Somebody Else',
+      company: 'Other Co',
+      phone: '9000011122',
+    });
+    expect(again.status).toBe(422);
+    // The message has to name the lead that holds it — "already exists" alone
+    // just moves the search to someone else.
+    expect(again.body.error.message).toContain(first.body.item.code);
+    expect(again.body.error.message).toContain('Fresh Co');
+
+    // Written with a country code and spaces, it is still the same number.
+    const formatted = await salesManager.post('/api/leads').send({
+      name: 'Third Try',
+      phone: '+91 90000 11122',
+    });
+    expect(formatted.status).toBe(422);
+
+    // A different number is fine.
+    const other = await salesManager.post('/api/leads').send({
+      name: 'Different Person',
+      phone: '9000011133',
+    });
+    expect(other.status).toBe(201);
+
+    // Editing a lead onto a taken number is refused the same way…
+    const collide = await salesManager
+      .patch(`/api/leads/${other.body.item.id}`)
+      .send({ phone: '9000011122' });
+    expect(collide.status).toBe(422);
+
+    // …while saving a lead without touching its own number still works.
+    const untouched = await salesManager
+      .patch(`/api/leads/${other.body.item.id}`)
+      .send({ company: 'Renamed Co' });
+    expect(untouched.status).toBe(200);
+    expect(untouched.body.item.phone).toBe('9000011133');
+
+    // And moving it to a genuinely free number works.
+    const moved = await salesManager
+      .patch(`/api/leads/${other.body.item.id}`)
+      .send({ phone: '9000011144' });
+    expect(moved.status).toBe(200);
+    expect(moved.body.item.phone).toBe('9000011144');
+
+    await prisma.lead.deleteMany({
+      where: { id: { in: [first.body.item.id, other.body.item.id] } },
+    });
+  });
+
+  it('tells the form which department it will land in', async () => {
+    // One answer, used by both the form's owner list and the create handler.
+    for (const agent of [ceo, salesManager, salesEmployee]) {
+      const res = await agent.get('/api/leads/options');
+      expect(res.status).toBe(200);
+      expect(res.body.departmentId).toBe(ids.sales);
+    }
   });
 });
 
@@ -1806,6 +2378,43 @@ describe('viewing a member without opening the edit form', () => {
     expect(
       (await salesEmployee.get(`/api/my/team/${ids.salesEmployee}/overview`)).status,
     ).toBe(403);
+  });
+
+  it('draws the reporting line around them, both ways', async () => {
+    // A team lead: their own people, and the manager above them.
+    const lead = await ceo.get(`/api/employees/${ids.techTeamLead}/overview`);
+    expect(lead.status).toBe(200);
+    const leadTeam = lead.body.item.hierarchy.team.map((n: { name: string }) => n.name);
+    expect(leadTeam).toEqual(['Arjun Mehta', 'Karan Singh']);
+    expect(
+      lead.body.item.hierarchy.reportsTo.map((n: { name: string }) => n.name),
+    ).toEqual(['Priya Verma']);
+
+    // A manager: their leads, each carrying their own team — the nesting is
+    // the point, a flat list of names does not say who works with whom.
+    const manager = await ceo.get(`/api/employees/${ids.techManager}/overview`);
+    const branch = manager.body.item.hierarchy.team.find(
+      (n: { id: string }) => n.id === ids.techTeamLead,
+    );
+    expect(branch).toBeDefined();
+    expect(branch.role).toBe('TEAM_LEAD');
+    expect(branch.members.map((m: { id: string }) => m.id).sort()).toEqual(
+      [ids.techEmployee, ids.techEmployee2].sort(),
+    );
+    expect(manager.body.item.hierarchy.reportsTo).toEqual([]);
+
+    // An employee has nobody under them, and the line runs upwards: their
+    // lead, then the manager that lead answers to — which is not a link the
+    // employee record carries itself.
+    const employee = await ceo.get(`/api/employees/${ids.techEmployee}/overview`);
+    expect(employee.body.item.hierarchy.team).toEqual([]);
+    expect(
+      employee.body.item.hierarchy.reportsTo.map((n: { name: string }) => n.name),
+    ).toEqual(['Ananya Rao', 'Priya Verma']);
+
+    // The lead's own door gives the same answer as the manager's.
+    const viaLead = await techTeamLead.get(`/api/my/team/${ids.techEmployee}/overview`);
+    expect(viaLead.body.item.hierarchy).toEqual(employee.body.item.hierarchy);
   });
 
   it('reports a running timer live, and says so when the day never started', async () => {
@@ -2001,36 +2610,131 @@ describe('company announcements', () => {
   });
 });
 
+describe('handing a project to a team lead', () => {
+  it('stops them with the same alert an announcement uses', async () => {
+    const before = await techTeamLead.get('/api/broadcasts/pending');
+    const seen = before.body.items.map((b: { id: string }) => b.id);
+
+    // Sales wins it, technology delivers it — the lead has to be told, and
+    // told in a way that records that they saw it.
+    const project = await salesManager.post('/api/projects').send({
+      name: 'Handover Portal',
+      clientName: 'Vertex Systems',
+      totalHours: 40,
+      teamLeadId: ids.techTeamLead,
+      milestones: [
+        {
+          name: 'Build',
+          hours: 40,
+          team: [
+            { userId: ids.techEmployee, hours: 20 },
+            { userId: ids.techEmployee2, hours: 20 },
+          ],
+        },
+      ],
+    });
+    expect(project.status).toBe(201);
+    const projectId = project.body.item.id;
+
+    const pending = await techTeamLead.get('/api/broadcasts/pending');
+    const fresh = pending.body.items.filter((b: { id: string }) => !seen.includes(b.id));
+    expect(fresh).toHaveLength(1);
+    const alert = fresh[0];
+    // It says what it is, not "announcement" — and it points at the project.
+    expect(alert.kind).toBe('ASSIGNMENT');
+    expect(alert.title).toContain(project.body.item.code);
+    expect(alert.body).toContain('Handover Portal');
+    expect(alert.body).toContain('Vertex Systems');
+    expect(alert.link).toBe(`/projects?project=${projectId}`);
+    // Raised by the person who handed it over, so the lead knows who to ask.
+    expect(alert.from.name).toContain('Rahul');
+
+    // Nobody else is stopped: the people holding hours get a bell item, and
+    // the person who did the assigning gets neither.
+    const memberPending = await techEmployee.get('/api/broadcasts/pending');
+    expect(memberPending.body.items.map((b: { id: string }) => b.id)).not.toContain(alert.id);
+    const memberFeed = await techEmployee.get('/api/notifications');
+    expect(
+      memberFeed.body.items.some(
+        (i: { kind: string; title: string }) =>
+          i.kind === 'PROJECT_ASSIGNED' && i.title === 'Added to Handover Portal',
+      ),
+    ).toBe(true);
+    const actorPending = await salesManager.get('/api/broadcasts/pending');
+    expect(actorPending.body.items.map((b: { id: string }) => b.id)).not.toContain(alert.id);
+
+    // Acknowledging clears it, and the receipt is recorded.
+    expect((await techTeamLead.post(`/api/broadcasts/${alert.id}/ack`)).status).toBe(204);
+    const cleared = await techTeamLead.get('/api/broadcasts/pending');
+    expect(cleared.body.items.map((b: { id: string }) => b.id)).not.toContain(alert.id);
+
+    // The CEO's announcement listing stays a list of what the CEO sent — one
+    // of these per assignment would bury it within a week.
+    const listing = await ceo.get('/api/broadcasts?page=1&pageSize=100');
+    expect(listing.body.items.map((b: { id: string }) => b.id)).not.toContain(alert.id);
+
+    await prisma.project.delete({ where: { id: projectId } });
+  });
+
+  it('alerts the new lead when a project changes hands, and nobody twice', async () => {
+    const project = await techManager.post('/api/projects').send({
+      name: 'Reassignment Case',
+      totalHours: 10,
+      milestones: [],
+    });
+    const projectId = project.body.item.id;
+
+    const before = (await techTeamLead.get('/api/broadcasts/pending')).body.items.length;
+    const assigned = await techManager
+      .patch(`/api/projects/${projectId}`)
+      .send({ teamLeadId: ids.techTeamLead });
+    expect(assigned.status).toBe(200);
+    const after = await techTeamLead.get('/api/broadcasts/pending');
+    expect(after.body.items.length).toBe(before + 1);
+
+    // Saving the project again without touching the lead does not re-alert —
+    // an alert that fires on every edit is one people learn to click through.
+    const edited = await techManager
+      .patch(`/api/projects/${projectId}`)
+      .send({ description: 'Same lead, new note.' });
+    expect(edited.status).toBe(200);
+    const again = await techTeamLead.get('/api/broadcasts/pending');
+    expect(again.body.items.length).toBe(before + 1);
+
+    await prisma.project.delete({ where: { id: projectId } });
+  });
+});
+
 describe('notifications', () => {
   it('tells the assignee, never the person who did it', async () => {
-    const before = await salesEmployee.get('/api/notifications');
+    const before = await techEmployee.get('/api/notifications');
     expect(before.status).toBe(200);
     const beforeEvents = before.body.items.filter(
       (i: { source: string }) => i.source === 'EVENT',
     ).length;
 
     // A task always hangs off a project milestone — see the task-refs tests.
-    const created = await salesManager.post('/api/tasks').send({
+    const created = await techManager.post('/api/tasks').send({
       title: 'Notify me',
       projectId: taskHostProjectId,
       milestoneId: taskHostMilestoneId,
-      assigneeId: ids.salesEmployee,
+      assigneeId: ids.techEmployee,
     });
     expect(created.status).toBe(201);
 
-    const after = await salesEmployee.get('/api/notifications');
+    const after = await techEmployee.get('/api/notifications');
     const events = after.body.items.filter((i: { source: string }) => i.source === 'EVENT');
     expect(events.length).toBe(beforeEvents + 1);
     const event = events[0];
     expect(event.kind).toBe('TASK_ASSIGNED');
     expect(event.body).toBe('Notify me');
-    expect(event.actorName).toContain('Rahul');
+    expect(event.actorName).toContain('Priya');
     // The link is portal-relative; each portal prefixes its own base.
     expect(event.link).toBe(`/tasks?task=${created.body.item.id}`);
     expect(event.readAt).toBeNull();
 
     // The manager who assigned it is not told about their own click.
-    const actorFeed = await salesManager.get('/api/notifications');
+    const actorFeed = await techManager.get('/api/notifications');
     expect(
       actorFeed.body.items.some(
         (i: { kind: string; body: string }) =>
@@ -2039,25 +2743,25 @@ describe('notifications', () => {
     ).toBe(false);
 
     // Nor does anyone unrelated hear about it.
-    const outsider = await techManager.get('/api/notifications');
+    const outsider = await salesManager.get('/api/notifications');
     expect(
       outsider.body.items.some((i: { body: string | null }) => i.body === 'Notify me'),
     ).toBe(false);
 
     // Marking read is scoped to the owner: another user's id matches nothing.
-    const steal = await techManager
+    const steal = await salesManager
       .post('/api/notifications/read')
       .send({ id: event.id });
     expect(steal.status).toBe(204);
-    const stillUnread = await salesEmployee.get('/api/notifications');
+    const stillUnread = await techEmployee.get('/api/notifications');
     expect(
       stillUnread.body.items.find((i: { id: string }) => i.id === event.id).readAt,
     ).toBeNull();
 
     // The owner can, and the badge drops by one.
-    const own = await salesEmployee.post('/api/notifications/read').send({ id: event.id });
+    const own = await techEmployee.post('/api/notifications/read').send({ id: event.id });
     expect(own.status).toBe(204);
-    const read = await salesEmployee.get('/api/notifications');
+    const read = await techEmployee.get('/api/notifications');
     expect(read.body.items.find((i: { id: string }) => i.id === event.id).readAt).not.toBeNull();
     expect(read.body.unread).toBe(stillUnread.body.unread - 1);
 
@@ -2070,13 +2774,13 @@ describe('notifications', () => {
       data: {
         title: 'Due tomorrow',
         departmentId: ids.sales,
-        assigneeId: ids.salesEmployee,
+        assigneeId: ids.techEmployee,
         status: 'TODO',
         dueDate: new Date(Date.now() + DAY),
       },
     });
 
-    const feed = await salesEmployee.get('/api/notifications');
+    const feed = await techEmployee.get('/api/notifications');
     const alert = feed.body.items.find(
       (i: { source: string; body: string | null }) =>
         i.source === 'ALERT' && i.body === 'Due tomorrow',
@@ -2088,7 +2792,7 @@ describe('notifications', () => {
 
     // Finishing the task retracts it, with nobody deleting a row.
     await prisma.task.update({ where: { id: task.id }, data: { status: 'DONE' } });
-    const cleared = await salesEmployee.get('/api/notifications');
+    const cleared = await techEmployee.get('/api/notifications');
     expect(
       cleared.body.items.some((i: { body: string | null }) => i.body === 'Due tomorrow'),
     ).toBe(false);
@@ -2103,6 +2807,46 @@ describe('notifications', () => {
 });
 
 describe('no client-invented values', () => {
+  it('sends its own clock and calendar day, so the browser never guesses', async () => {
+    const before = Date.now();
+    const res = await salesEmployee.get('/api/workday/today');
+    const after = Date.now();
+    expect(res.status).toBe(200);
+
+    // A real instant, taken while the request was being served.
+    const serverTime = new Date(res.body.serverTime).getTime();
+    expect(Number.isFinite(serverTime)).toBe(true);
+    expect(serverTime).toBeGreaterThanOrEqual(before - 1000);
+    expect(serverTime).toBeLessThanOrEqual(after + 1000);
+
+    // The calendar day cannot be derived from the instant alone — a browser in
+    // another timezone would format it differently — so it travels separately.
+    expect(res.body.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    // It is the day a workday started now would be filed under. A throwaway
+    // account, because clearing a real one's workdays takes their time logs
+    // with it and the delivery figures elsewhere are built from those.
+    const temp = await prisma.user.create({
+      data: {
+        name: 'Clock Probe',
+        email: 'clock.probe@test.com',
+        passwordHash: await bcrypt.hash(PASSWORD, 10),
+        role: 'EMPLOYEE',
+        departmentId: ids.sales,
+      },
+    });
+    const probe = await login('employee', 'clock.probe@test.com');
+    const started = await probe.post('/api/workday/start');
+    expect(started.status).toBe(201);
+    const day = await prisma.workday.findFirstOrThrow({
+      where: { userId: temp.id },
+      select: { date: true },
+    });
+    expect(day.date).toBe(res.body.today);
+
+    await prisma.user.delete({ where: { id: temp.id } });
+  });
+
   it('sends the daily target even before a workday exists', async () => {
     await prisma.workday.deleteMany({ where: { userId: ids.techEmployee } });
     const employee = await login('employee', 'tech.employee@test.com');
@@ -2401,26 +3145,27 @@ describe('CEO dashboard analytics', () => {
 
 describe('what an assigned member sees of their project', () => {
   it('carries the documents and change-request attachments, without the money', async () => {
-    const project = await salesManager.post('/api/projects').send({
+    const project = await techManager.post('/api/projects').send({
       name: 'Shared Files Project',
       totalHours: 40,
       value: 500000,
       milestones: [
-        { name: 'Phase 1', hours: 40, team: [{ userId: ids.salesEmployee, hours: 40 }] },
+        { name: 'Phase 1', hours: 40, team: [{ userId: ids.techEmployee, hours: 40 }] },
       ],
     });
     expect(project.status).toBe(201);
     // Creating the project already assigns whoever holds milestone hours.
     const projectId = project.body.item.id;
 
-    const doc = await salesManager.post(`/api/projects/${projectId}/documents`).send({
+    const doc = await techManager.post(`/api/projects/${projectId}/documents`).send({
       name: 'Brief.pdf',
+      label: 'Client brief',
       url: 'data:application/pdf;base64,JVBERi0xLjQK',
       size: 2048,
     });
     expect(doc.status).toBe(201);
 
-    const cr = await salesManager.post(`/api/projects/${projectId}/change-requests`).send({
+    const cr = await techManager.post(`/api/projects/${projectId}/change-requests`).send({
       title: 'Extra reporting screen',
       description: 'Client asked for a weekly export.',
       changeType: 'SCOPE',
@@ -2432,7 +3177,7 @@ describe('what an assigned member sees of their project', () => {
     });
     expect(cr.status).toBe(201);
 
-    const mine = await salesEmployee.get('/api/my/projects');
+    const mine = await techEmployee.get('/api/my/projects');
     expect(mine.status).toBe(200);
     const seen = mine.body.items.find((p: { id: string }) => p.id === projectId);
     expect(seen).toBeDefined();
@@ -2440,9 +3185,12 @@ describe('what an assigned member sees of their project', () => {
     // The document arrives whole — a name without the bytes is useless.
     expect(seen.documents).toHaveLength(1);
     expect(seen.documents[0].name).toBe('Brief.pdf');
+    // The heading travels with it — the team sees what the file is, not just
+    // what it was called on somebody's laptop.
+    expect(seen.documents[0].label).toBe('Client brief');
     expect(seen.documents[0].url).toContain('base64,');
     expect(seen.documents[0].size).toBe(2048);
-    expect(seen.documents[0].uploadedBy.name).toContain('Rahul');
+    expect(seen.documents[0].uploadedBy.name).toContain('Priya');
 
     // So does the change request's attachment, and its text.
     expect(seen.changeRequests).toHaveLength(1);
@@ -2456,7 +3204,7 @@ describe('what an assigned member sees of their project', () => {
     expect(seen.changeRequests[0].additionalPrice).toBeNull();
 
     // Their lead sees the same project, files included, without being assigned.
-    const lead = await salesTeamLead.get('/api/my/projects');
+    const lead = await techTeamLead.get('/api/my/projects');
     const asLead = lead.body.items.find((p: { id: string }) => p.id === projectId);
     expect(asLead).toBeDefined();
     expect(asLead.documents).toHaveLength(1);
@@ -2464,7 +3212,7 @@ describe('what an assigned member sees of their project', () => {
     expect(asLead.value).toBeNull();
 
     // Somebody with no connection to it gets nothing, files or otherwise.
-    const outsider = await techEmployeeAgent().then((a) => a.get('/api/my/projects'));
+    const outsider = await salesEmployee.get('/api/my/projects');
     expect(
       outsider.body.items.some((p: { id: string }) => p.id === projectId),
     ).toBe(false);
@@ -2473,54 +3221,101 @@ describe('what an assigned member sees of their project', () => {
 
 describe('assigning a team lead to a project', () => {
   it('accepts a lead from the project department and refuses anyone else', async () => {
-    const withLead = await salesManager.post('/api/projects').send({
+    const withLead = await techManager.post('/api/projects').send({
       name: 'Lead-run Project',
       totalHours: 40,
-      teamLeadId: ids.salesTeamLead,
+      teamLeadId: ids.techTeamLead,
       milestones: [
-        { name: 'Phase 1', hours: 40, team: [{ userId: ids.salesEmployee, hours: 40 }] },
+        { name: 'Phase 1', hours: 40, team: [{ userId: ids.techEmployee, hours: 40 }] },
       ],
     });
     expect(withLead.status).toBe(201);
-    expect(withLead.body.item.teamLead.id).toBe(ids.salesTeamLead);
+    expect(withLead.body.item.teamLead.id).toBe(ids.techTeamLead);
     const projectId = withLead.body.item.id;
 
     // An employee is not a lead.
-    const notALead = await salesManager.post('/api/projects').send({
+    const notALead = await techManager.post('/api/projects').send({
       name: 'Bad Lead Project',
       totalHours: 10,
-      teamLeadId: ids.salesEmployee,
+      teamLeadId: ids.techEmployee,
       milestones: [],
     });
     expect(notALead.status).toBe(422);
 
     // Neither is a lead from another department.
-    const techLead = await prisma.user.create({
+    const outsideLead = await prisma.user.create({
       data: {
         name: 'Other Dept Lead',
         email: 'other.tl@test.com',
         passwordHash: await bcrypt.hash(PASSWORD, 10),
         role: 'TEAM_LEAD',
-        departmentId: ids.technology,
+        departmentId: ids.sales,
       },
     });
-    const crossDept = await salesManager.patch(`/api/projects/${projectId}`).send({
-      teamLeadId: techLead.id,
+    const crossDept = await techManager.patch(`/api/projects/${projectId}`).send({
+      teamLeadId: outsideLead.id,
     });
     expect(crossDept.status).toBe(422);
 
     // The refusals left the original assignment alone.
-    const after = await salesManager.get(`/api/projects/${projectId}`);
-    expect(after.body.item.teamLead.id).toBe(ids.salesTeamLead);
+    const after = await techManager.get(`/api/projects/${projectId}`);
+    expect(after.body.item.teamLead.id).toBe(ids.techTeamLead);
 
     // Clearing it is allowed.
-    const cleared = await salesManager.patch(`/api/projects/${projectId}`).send({
+    const cleared = await techManager.patch(`/api/projects/${projectId}`).send({
       teamLeadId: null,
     });
     expect(cleared.status).toBe(200);
     expect(cleared.body.item.teamLead).toBeNull();
 
-    await prisma.user.delete({ where: { id: techLead.id } });
+    await prisma.user.delete({ where: { id: outsideLead.id } });
+  });
+});
+
+describe('where a new project is delivered', () => {
+  it('tells the form the same department the create handler will use', async () => {
+    // The drawer no longer asks. It has to show whose names it is offering,
+    // and that answer has to be the one the server will actually apply — two
+    // places deciding it separately is how they drift apart.
+    for (const agent of [ceo, techManager, salesManager]) {
+      const res = await agent.get('/api/projects/delivery-context');
+      expect(res.status).toBe(200);
+      expect(res.body.item.id).toBe(ids.technology);
+      expect(res.body.item.name).toBe('Technology');
+    }
+
+    // And the roster comes with it: the sales manager filling this form has to
+    // staff a technology project, and the employees list will not give them
+    // that department — the two answers travel together for that reason.
+    const context = await salesManager.get('/api/projects/delivery-context');
+    const names = context.body.item.members.map((m: { name: string }) => m.name);
+    expect(names).toContain('Arjun Mehta');
+    expect(names).toContain('Ananya Rao');
+    expect(names).not.toContain('Amit Kumar');
+    expect(
+      (await salesManager.get(`/api/employees?departmentId=${ids.technology}`)).status,
+    ).toBe(403);
+
+    const filed = await salesManager.post('/api/projects').send({
+      // Named by the old client, which still sends one.
+      departmentId: ids.sales,
+      name: 'Delivery Context Check',
+      totalHours: 8,
+      milestones: [{ name: 'Build', hours: 8, team: [{ userId: ids.techEmployee, hours: 8 }] }],
+    });
+    expect(filed.status).toBe(201);
+    expect(filed.body.item.department.id).toBe(ids.technology);
+
+    // And it shows up in the sales manager's own list, not only the CEO's.
+    const list = await salesManager.get('/api/projects?page=1&pageSize=100');
+    expect(list.body.items.some((p: { id: string }) => p.id === filed.body.item.id)).toBe(true);
+
+    await prisma.project.delete({ where: { id: filed.body.item.id } });
+  });
+
+  it('is closed to employees, like the rest of the project API', async () => {
+    expect((await techEmployee.get('/api/projects/delivery-context')).status).toBe(403);
+    expect((await request(app).get('/api/projects/delivery-context')).status).toBe(401);
   });
 });
 

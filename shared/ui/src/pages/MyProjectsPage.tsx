@@ -12,6 +12,7 @@ import {
   formatHours,
   formatINR,
   initials,
+  milestoneLabel,
 } from "../../../utils/src/index";
 import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
@@ -53,7 +54,11 @@ export function MyProjectsPage() {
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProjectDto | null>(null);
   const [taskDetail, setTaskDetail] = useState<TaskDto | null>(null);
-  const [previewDoc, setPreviewDoc] = useState<ProjectDocumentDto | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{
+    name: string;
+    url: string;
+    size: number;
+  } | null>(null);
 
   // Projects page server-side; the task list stays whole because the drawer
   // needs "my tasks in this project" for whichever card is opened.
@@ -348,7 +353,9 @@ export function MyProjectsPage() {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="cell-main">{t.title}</div>
                     <div className="cell-sub">
-                      {t.milestoneName ?? "No milestone"}
+                      {t.milestoneName
+                        ? milestoneLabel(t.milestoneName, t.milestoneHours)
+                        : "No milestone"}
                       {t.dueDate && ` · due ${formatDate(t.dueDate)}`}
                     </div>
                   </div>
@@ -504,12 +511,9 @@ export function MyProjectsPage() {
                           aria-label={`Preview ${cr.attachmentName}`}
                           onClick={() =>
                             setPreviewDoc({
-                              id: cr.id,
                               name: cr.attachmentName!,
                               url: cr.attachmentUrl!,
                               size: 0,
-                              uploadedBy: cr.requestedBy,
-                              createdAt: cr.createdAt,
                             })
                           }
                         >

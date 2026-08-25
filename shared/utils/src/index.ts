@@ -15,6 +15,20 @@ export function isSalesDepartment(
   return user?.department?.name === 'Sales';
 }
 
+/**
+ * "Beta Launch · 120h" — a milestone always carries the hours it was given.
+ *
+ * A milestone name on its own says where a task sits but not how much room it
+ * has, which is the number people are actually asking about.
+ */
+export function milestoneLabel(
+  name: string | null | undefined,
+  hours: number | null | undefined,
+): string {
+  if (!name) return '';
+  return hours && hours > 0 ? `${name} · ${hours}h` : name;
+}
+
 export function roleLabel(role: Role): string {
   switch (role) {
     case 'SUPER_ADMIN':

@@ -1,4 +1,10 @@
-import type { MemberOverviewDto, WorkdayStatus } from '../../../../shared/types/src/index';
+import type {
+  MemberOverviewDto,
+  OrgNodeDto,
+  Role,
+  UserStatus,
+  WorkdayStatus,
+} from '../../../../shared/types/src/index';
 import { toUserDto } from './dto';
 import { prisma } from './prisma';
 
@@ -18,6 +24,98 @@ export const memberInclude = {
 
 type MemberRecord = Parameters<typeof toUserDto>[0] & { id: string };
 
+const orgSelect = {
+  id: true,
+  name: true,
+  title: true,
+  role: true,
+  status: true,
+} as const;
+
+interface OrgRow {
+  id: string;
+  name: string;
+  title: string | null;
+  role: string;
+  status: string;
+}
+
+const toOrgNode = (u: OrgRow, members: OrgNodeDto[] = []): OrgNodeDto => ({
+  id: u.id,
+  name: u.name,
+  title: u.title,
+  role: u.role as Role,
+  status: u.status as UserStatus,
+  members,
+});
+
+/**
+ * The reporting line around one person.
+ *
+ * Which way it is read depends on where they sit, so the query does too: a
+ * manager's team is their leads *with each lead's own people under them* —
+ * that nesting is the whole point, since a flat list of twenty names says
+ * nothing about who actually works with whom. A lead's team is their members.
+ * An employee has none, and their line runs upwards instead.
+ */
+async function buildHierarchy(target: MemberRecord & { role: string }): Promise<{
+  reportsTo: OrgNodeDto[];
+  team: OrgNodeDto[];
+}> {
+  const reportsTo: OrgNodeDto[] = [];
+  let team: OrgNodeDto[] = [];
+
+  if (target.role === 'MANAGER') {
+    const leads = await prisma.user.findMany({
+      where: { managerId: target.id },
+      select: {
+        ...orgSelect,
+        teamMemberLinks: { include: { member: { select: orgSelect } } },
+      },
+      orderBy: { name: 'asc' },
+    });
+    team = leads.map((l) =>
+      toOrgNode(
+        l,
+        l.teamMemberLinks
+          .map((link) => toOrgNode(link.member))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      ),
+    );
+  } else if (target.role === 'TEAM_LEAD') {
+    const links = await prisma.teamMembership.findMany({
+      where: { leadId: target.id },
+      include: { member: { select: orgSelect } },
+    });
+    team = links
+      .map((link) => toOrgNode(link.member))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // Upwards. An employee answers to their team lead(s); the lead answers to a
+  // manager, so the manager belongs on an employee's line too — read through
+  // the lead rather than the employee's own `managerId`, which only leads have.
+  const leadIds = (target.teamLeadLinks ?? []).map((l) => l.lead.id);
+  const leads = leadIds.length
+    ? await prisma.user.findMany({
+        where: { id: { in: leadIds } },
+        select: { ...orgSelect, manager: { select: orgSelect } },
+        orderBy: { name: 'asc' },
+      })
+    : [];
+  for (const lead of leads) reportsTo.push(toOrgNode(lead));
+
+  const managerRow =
+    target.manager
+      ? await prisma.user.findUnique({ where: { id: target.manager.id }, select: orgSelect })
+      : (leads.find((l) => l.manager)?.manager ?? null);
+  if (managerRow && !reportsTo.some((r) => r.id === managerRow.id)) {
+    reportsTo.push(toOrgNode(managerRow));
+  }
+
+  return { reportsTo, team };
+}
+
 /**
  * Who someone is, plus what they are doing right now.
  *
@@ -26,7 +124,7 @@ type MemberRecord = Parameters<typeof toUserDto>[0] & { id: string };
  * settled by the caller before this runs.
  */
 export async function buildMemberOverview(
-  target: MemberRecord,
+  target: MemberRecord & { role: string },
 ): Promise<MemberOverviewDto> {
   const now = new Date();
   const today = keyOf(now);
@@ -44,6 +142,7 @@ export async function buildMemberOverview(
     previous,
     openLeads,
     recentTasks,
+    hierarchy,
   ] = await Promise.all([
     prisma.workday.findUnique({
       where: { userId_date: { userId: target.id, date: today } },
@@ -91,6 +190,7 @@ export async function buildMemberOverview(
       orderBy: { updatedAt: 'desc' },
       take: 5,
     }),
+    buildHierarchy(target),
   ]);
 
   // A running timer has to report live seconds, or the card reads stale the
@@ -103,6 +203,7 @@ export async function buildMemberOverview(
 
   return {
     user: toUserDto(target),
+    hierarchy,
     today: workday
       ? {
           status: workday.status as WorkdayStatus,

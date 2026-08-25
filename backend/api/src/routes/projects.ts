@@ -1,13 +1,17 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { asyncHandler, forbidden, notFound, parseBody, validationError } from '../lib/errors';
 import { pageArgs, pageResponse, readPageParams, searchFilter } from '../lib/pagination';
 import { prisma } from '../lib/prisma';
 import { projectInclude, toProjectDto } from '../lib/projectDto';
-import { authenticate, requireRole, resolveDepartmentScope } from '../middleware/auth';
+import { toUserDto } from '../lib/dto';
+import { userInclude } from './employees';
+import { authenticate, requireRole, resolveDepartmentScope, type AuthUser } from '../middleware/auth';
 import { syncProjectStatus } from '../lib/statusSync';
+import { diffAuditValues } from '../lib/auditDiff';
 import { recordAudit } from '../services/audit';
 import { notify } from '../services/notify';
+import { raiseAlert } from '../services/alert';
 
 // Project management for CEO (all departments) and managers (own department
 // only; a foreign departmentId anywhere in the request returns 403).
@@ -20,6 +24,80 @@ projectsRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
  * in the project's own department. Assigning one is what narrows the milestone
  * team pickers to that lead's people.
  */
+const DELIVERY_DEPARTMENT = 'Technology';
+
+/**
+ * Which department delivers a new project.
+ *
+ * A project is built, and building is the technology team's job — sales wins
+ * the deal, technology delivers it. So the answer never depends on who is
+ * filling the form: every new project belongs to the delivery department, and
+ * the form does not offer a choice it would then have to override.
+ */
+async function resolveDeliveryDepartment(actor: AuthUser): Promise<string> {
+  const delivery = await prisma.department.findUnique({
+    where: { name: DELIVERY_DEPARTMENT },
+    select: { id: true },
+  });
+  if (delivery) return delivery.id;
+  // No delivery team set up yet — fall back to the creator's own department
+  // rather than refusing to create anything at all.
+  if (actor.departmentId) return actor.departmentId;
+  throw validationError(
+    `No "${DELIVERY_DEPARTMENT}" department exists yet — create it before adding projects.`,
+  );
+}
+
+/**
+ * Tells a team lead that a project is now theirs to run.
+ *
+ * A blocking alert rather than a bell item: sales hands the delivery over and
+ * walks away, so "I saw it" has to be recorded, not assumed. The same screen
+ * an announcement uses — see services/alert.
+ */
+async function alertNewProjectLead(
+  req: Request,
+  teamLeadId: string,
+  project: { id: string; name: string; code: string | null; clientName: string | null; deadline: Date | null; totalHours: number },
+): Promise<void> {
+  const lead = await prisma.user.findUnique({
+    where: { id: teamLeadId },
+    select: { name: true },
+  });
+  const parts = [
+    project.clientName ? `Client: ${project.clientName}.` : null,
+    `${project.totalHours}h estimated.`,
+    project.deadline ? `Due ${project.deadline.toISOString().slice(0, 10)}.` : null,
+  ].filter(Boolean);
+  await raiseAlert(req, [teamLeadId], {
+    title: `You are running ${project.code ?? project.name}`,
+    body: `${project.name} has been assigned to you as team lead. ${parts.join(' ')}`,
+    // `?project=` rather than `/projects/:id`: a team lead reads projects in
+    // the employee portal, which has a list that opens one, not a page per
+    // project. The same link still lands somewhere sensible elsewhere.
+    link: `/projects?project=${project.id}`,
+    audienceLabel: lead?.name ?? 'Team lead',
+  });
+}
+
+/**
+ * Whether a MANAGER is shut out of a project.
+ *
+ * Their own department, or one they filed themselves. Delivery work all lands
+ * in the technology department now, so department alone would take a won deal
+ * away from the sales manager who converted it the instant it saved.
+ */
+function managerOutOfReach(
+  actor: AuthUser,
+  project: { departmentId: string; createdById: string | null },
+): boolean {
+  return (
+    actor.role === 'MANAGER' &&
+    project.departmentId !== actor.departmentId &&
+    project.createdById !== actor.id
+  );
+}
+
 async function resolveProjectLead(
   teamLeadId: string | null | undefined,
   departmentId: string,
@@ -73,8 +151,18 @@ projectsRouter.get(
       }
     }
 
+    // A manager sees their department's projects plus the ones they filed:
+    // delivery work lands in the technology department, so a won deal a sales
+    // manager converted is theirs to follow without being theirs to house.
+    if (departmentId) {
+      and.push(
+        req.user!.role === 'MANAGER'
+          ? { OR: [{ departmentId }, { createdById: req.user!.id }] }
+          : { departmentId },
+      );
+    }
+
     const where = {
-      ...(departmentId ? { departmentId } : {}),
       ...(status ? { status } : {}),
       ...(and.length > 0 ? { AND: and } : {}),
     };
@@ -93,6 +181,44 @@ projectsRouter.get(
   }),
 );
 
+/**
+ * Where a project created by this caller will be delivered.
+ *
+ * The form no longer asks for a department, but it still needs to know whose
+ * names to offer as manager, lead and team — and that has to be the same
+ * answer the create handler will use, so both come from one function.
+ * Declared before `/:id` or that route would swallow it.
+ */
+/**
+ * Where a new project lands, and who can be put on it.
+ *
+ * Both answers come from here rather than from `/employees?departmentId=…`:
+ * a sales manager converting a won deal has to staff a technology project,
+ * and the employees list would refuse them that department — rightly, since
+ * they have no business browsing another team's people in general. Reading
+ * the roster for the one form that needs it is not the same permission.
+ */
+projectsRouter.get(
+  '/delivery-context',
+  asyncHandler(async (req, res) => {
+    const departmentId = await resolveDeliveryDepartment(req.user!);
+    const department = await prisma.department.findUniqueOrThrow({
+      where: { id: departmentId },
+      select: { id: true, name: true },
+    });
+    const members = await prisma.user.findMany({
+      where: {
+        departmentId,
+        status: 'ACTIVE',
+        role: { in: ['MANAGER', 'TEAM_LEAD', 'EMPLOYEE'] },
+      },
+      include: userInclude,
+      orderBy: { name: 'asc' },
+    });
+    res.json({ item: { ...department, members: members.map(toUserDto) } });
+  }),
+);
+
 projectsRouter.get(
   '/:id',
   asyncHandler(async (req, res) => {
@@ -102,7 +228,7 @@ projectsRouter.get(
       include: projectInclude,
     });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only view projects in your own department.');
     }
     res.json({ item: toProjectDto(project) });
@@ -114,9 +240,10 @@ const createSchema = z.object({
   clientName: z.string().trim().max(80).optional(),
   techStack: z.string().trim().max(300).optional(),
   description: z.string().trim().max(500).optional(),
-  departmentId: z.string().optional(),
   managerId: z.string().optional(),
   teamLeadId: z.string().optional(),
+  /** Convert a won deal: the client details come from the lead, not the body. */
+  leadId: z.string().optional(),
   totalHours: z.number().int().min(1).max(100000),
   value: z.number().int().min(0).optional(),
   startDate: z.string().datetime().optional(),
@@ -151,17 +278,10 @@ projectsRouter.post(
     const actor = req.user!;
     const body = parseBody(createSchema, req.body);
 
-    // Department comes from the actor for managers; the CEO must pick one.
-    let departmentId: string;
-    if (actor.role === 'SUPER_ADMIN') {
-      if (!body.departmentId) throw validationError('departmentId is required.');
-      departmentId = body.departmentId;
-    } else {
-      if (body.departmentId && body.departmentId !== actor.departmentId) {
-        throw forbidden('You can only create projects in your own department.');
-      }
-      departmentId = resolveDepartmentScope(actor)!;
-    }
+    // The form does not ask which department delivers: projects are delivery
+    // work, and delivery is the technology team. `departmentId` in the body is
+    // ignored rather than obeyed, so an old client cannot file one elsewhere.
+    const departmentId = await resolveDeliveryDepartment(actor);
     const department = await prisma.department.findUnique({ where: { id: departmentId } });
     if (!department) throw validationError('Department does not exist.');
 
@@ -199,8 +319,12 @@ projectsRouter.post(
       }
     }
 
+    // A manager filing a project for their own department runs it. One filing
+    // for the delivery team does not — a sales manager converting a won deal
+    // is not the technology team's project manager, so it stays open for the
+    // CEO or the delivery manager to fill in.
     let managerId: string | null = null;
-    if (actor.role === 'MANAGER') {
+    if (actor.role === 'MANAGER' && actor.departmentId === departmentId) {
       managerId = actor.id;
     } else if (body.managerId) {
       const manager = await prisma.user.findUnique({ where: { id: body.managerId } });
@@ -212,13 +336,42 @@ projectsRouter.post(
 
     const teamLeadId = await resolveProjectLead(body.teamLeadId, departmentId);
 
+    // A project can be born out of a won lead. When it is, the client details
+    // come from the lead rather than being retyped — that is the whole point
+    // of the link, and retyped names are how two records of one client start.
+    const lead = body.leadId
+      ? await prisma.lead.findUnique({
+          where: { id: body.leadId },
+          include: { project: { select: { id: true, code: true } } },
+        })
+      : null;
+    if (body.leadId) {
+      if (!lead) throw validationError('That lead does not exist.');
+      // No department check: a deal is won by Sales and delivered by whoever
+      // builds it, so the lead and the project it becomes routinely sit in
+      // different departments. Being able to create a project is the bar.
+      if (lead.project) {
+        throw validationError(
+          `${lead.code ?? 'That lead'} was already converted into ${lead.project.code ?? 'a project'}.`,
+        );
+      }
+      if (lead.stage === 'LOST') {
+        throw validationError('A lost lead cannot be converted — reopen it first.');
+      }
+    }
+
     const code = await nextProjectCode();
     const created = await prisma.project.create({
       data: {
         name: body.name,
         description: body.description ?? null,
         code,
-        clientName: body.clientName ?? null,
+        // From the lead when there is one; the body cannot override it.
+        clientName: lead ? (lead.company ?? lead.name) : (body.clientName ?? null),
+        clientContact: lead?.name ?? null,
+        clientPhone: lead?.phone ?? null,
+        clientEmail: lead?.email ?? null,
+        leadId: lead?.id ?? null,
         techStack: body.techStack ?? null,
         status: 'PLANNING',
         totalHours: body.totalHours,
@@ -228,6 +381,7 @@ projectsRouter.post(
         managerId,
         teamLeadId,
         departmentId,
+        createdById: actor.id,
         milestones: {
           create: body.milestones.map((m, i) => ({
             name: m.name,
@@ -273,6 +427,47 @@ projectsRouter.post(
       });
     }
 
+    // Winning the deal and having the project to show for it are one act, so
+    // the stage moves here rather than being left to a second, forgettable
+    // step. The timeline entry is what a salesperson looks for later.
+    if (lead) {
+      await prisma.lead.update({
+        where: { id: lead.id },
+        data: { stage: 'WON' },
+      });
+      await prisma.leadActivity.create({
+        data: {
+          leadId: lead.id,
+          userId: actor.id,
+          type: 'SYSTEM',
+          note: `Won — converted into ${created.code ?? created.name}`,
+        },
+      });
+      await recordAudit(req, {
+        action: 'UPDATE',
+        entityType: 'Lead',
+        entityId: lead.id,
+        entityLabel: `${lead.name} — won, converted to ${created.code ?? created.name}`,
+        departmentId: lead.departmentId,
+        oldValue: { stage: lead.stage },
+        newValue: { stage: 'WON', project: created.code },
+      });
+    }
+
+    if (teamLeadId) {
+      await alertNewProjectLead(req, teamLeadId, created);
+    }
+    // Everyone else holding hours gets a bell item — being on a team is not
+    // the same as being handed the thing to run.
+    await notify(req, memberIds.filter((id) => id !== teamLeadId), {
+      kind: 'PROJECT_ASSIGNED',
+      title: `Added to ${created.name}`,
+      body: created.code ?? null,
+      link: `/projects/${created.id}`,
+      entityType: 'Project',
+      entityId: created.id,
+    });
+
     res.status(201).json({ item: toProjectDto(created) });
   }),
 );
@@ -304,7 +499,7 @@ projectsRouter.patch(
       include: projectInclude,
     });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -401,6 +596,13 @@ projectsRouter.patch(
         manager: updated.manager?.name ?? null,
       },
     });
+
+    // Handed to a different lead: the new one is stopped and asked to confirm,
+    // exactly as if the project had been created under them.
+    if (teamLeadId && teamLeadId !== project.teamLeadId) {
+      await alertNewProjectLead(req, teamLeadId, updated);
+    }
+
     res.json({ item: toProjectDto(updated) });
   }),
 );
@@ -454,7 +656,7 @@ projectsRouter.post(
       },
     });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -704,12 +906,12 @@ projectsRouter.patch(
 
     const milestone = await prisma.milestone.findUnique({
       where: { id: req.params.milestoneId },
-      include: { project: { select: { id: true, name: true, departmentId: true } } },
+      include: { project: { select: { id: true, name: true, departmentId: true, createdById: true } } },
     });
     if (!milestone || milestone.projectId !== req.params.id) {
       throw notFound('Milestone not found.');
     }
-    if (actor.role === 'MANAGER' && milestone.project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, milestone.project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
     if (body.status === 'COMPLETED' && milestone.status === 'NOT_STARTED') {
@@ -902,7 +1104,7 @@ projectsRouter.post(
       },
     });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -979,6 +1181,8 @@ const documentSchema = z.object({
   name: z.string().trim().min(1).max(200),
   url: z.string().regex(ATTACHMENT_RE).max(15_000_000),
   size: z.number().int().min(0).max(11_000_000).optional(),
+  /** What the file is. Asked for because "scan_002.pdf" names nothing. */
+  label: z.string().trim().min(2).max(80),
 });
 
 projectsRouter.post(
@@ -989,7 +1193,7 @@ projectsRouter.post(
 
     const project = await prisma.project.findUnique({ where: { id: req.params.id } });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -997,6 +1201,7 @@ projectsRouter.post(
       data: {
         projectId: project.id,
         name: body.name,
+        label: body.label,
         url: body.url,
         size: body.size ?? 0,
         uploadedById: actor.id,
@@ -1006,7 +1211,7 @@ projectsRouter.post(
       action: 'CREATE',
       entityType: 'ProjectDocument',
       entityId: doc.id,
-      entityLabel: doc.name,
+      entityLabel: `${doc.label} — ${doc.name}`,
       departmentId: project.departmentId,
       newValue: { project: project.name, size: doc.size },
     });
@@ -1025,10 +1230,10 @@ projectsRouter.delete(
     const actor = req.user!;
     const doc = await prisma.projectDocument.findUnique({
       where: { id: req.params.docId },
-      include: { project: { select: { id: true, name: true, departmentId: true } } },
+      include: { project: { select: { id: true, name: true, departmentId: true, createdById: true } } },
     });
     if (!doc || doc.projectId !== req.params.id) throw notFound('Document not found.');
-    if (actor.role === 'MANAGER' && doc.project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, doc.project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -1050,32 +1255,6 @@ projectsRouter.delete(
   }),
 );
 
-/** Field-level diff of an audit entry's sanitized old/new JSON payloads. */
-function diffAuditValues(
-  oldValue: string | null,
-  newValue: string | null,
-): Array<{ field: string; from: string | null; to: string | null }> {
-  const parse = (raw: string | null): Record<string, unknown> => {
-    if (!raw) return {};
-    try {
-      const v = JSON.parse(raw);
-      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
-    } catch {
-      return {};
-    }
-  };
-  const o = parse(oldValue);
-  const n = parse(newValue);
-  const fmt = (v: unknown): string | null =>
-    v === null || v === undefined || v === '' ? null : String(v);
-  const out: Array<{ field: string; from: string | null; to: string | null }> = [];
-  for (const key of new Set([...Object.keys(o), ...Object.keys(n)])) {
-    const from = fmt(o[key]);
-    const to = fmt(n[key]);
-    if (from !== to) out.push({ field: key, from, to });
-  }
-  return out;
-}
 
 // Activity tab: the project's slice of the audit trail — the project itself,
 // its tasks, change requests and documents.
@@ -1094,10 +1273,10 @@ projectsRouter.get(
     const actor = req.user!;
     const project = await prisma.project.findUnique({
       where: { id: req.params.id },
-      select: { id: true, departmentId: true, usedHours: true, totalHours: true },
+      select: { id: true, departmentId: true, createdById: true, usedHours: true, totalHours: true },
     });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only view projects in your own department.');
     }
 
@@ -1238,6 +1417,7 @@ projectsRouter.get(
       select: {
         id: true,
         departmentId: true,
+        createdById: true,
         tasks: { select: { id: true } },
         milestones: { select: { id: true } },
         changeRequests: { select: { id: true } },
@@ -1245,7 +1425,7 @@ projectsRouter.get(
       },
     });
     if (!project) throw notFound('Project not found.');
-    if (actor.role === 'MANAGER' && project.departmentId !== actor.departmentId) {
+    if (managerOutOfReach(actor, project)) {
       throw forbidden('You can only view projects in your own department.');
     }
 
