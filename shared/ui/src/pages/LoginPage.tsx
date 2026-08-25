@@ -232,10 +232,7 @@ export function LoginPage() {
           </>
         )}
 
-        <div className="dev-hint">
-          Development login: <code>{devCredential}</code> /{" "}
-          <code>Password123!</code>
-        </div>
+        
       </div>
     </div>
   );
