@@ -9,6 +9,7 @@ const config = makePortalConfig(
   'ceo',
   'CEO Portal',
   'Company-wide administration and oversight.',
+  'ceo@example.com',
 );
 
 createRoot(document.getElementById('root')!).render(

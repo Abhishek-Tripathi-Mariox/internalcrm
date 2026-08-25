@@ -19,6 +19,7 @@ const KIND_ICON: Record<NotificationKind, IconName> = {
   TASK_MOVED: 'board',
   CR_RAISED: 'edit',
   PROJECT_ASSIGNED: 'briefcase',
+  TEAM_CHANGED: 'users',
   FOLLOW_UP_DUE: 'clock',
   DEADLINE_NEAR: 'warning',
   PASSWORD_REQUEST: 'lock',

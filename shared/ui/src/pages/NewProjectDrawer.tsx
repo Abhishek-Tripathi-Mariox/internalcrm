@@ -56,7 +56,6 @@ export function NewProjectDrawer({
 }) {
   const { user } = useAuth();
   const { toast } = useToast();
-  const isCeo = user?.role === 'SUPER_ADMIN';
   const nextKey = useRef(1);
 
   // Where the project will be delivered, and who is on that team. Both come
@@ -147,6 +146,17 @@ export function NewProjectDrawer({
   }, [picked]);
 
   const managers = useMemo(() => members.filter((m) => m.role === 'MANAGER'), [members]);
+
+  /**
+   * Whether the person filling this in is the project manager by definition.
+   *
+   * A manager of the delivery department runs what they file, and the server
+   * sets that itself. Anybody else — the CEO, a sales manager converting a
+   * deal, a team lead — is not, so they pick one of the delivery managers
+   * instead of being shown their own name for a job that is not theirs.
+   */
+  const isDeliveryManager =
+    user?.role === 'MANAGER' && !!delivery && user.department?.id === delivery.id;
   const teamLeads = useMemo(() => members.filter((m) => m.role === 'TEAM_LEAD'), [members]);
 
   /**
@@ -219,7 +229,9 @@ export function NewProjectDrawer({
         clientName: form.clientName.trim() || undefined,
         techStack: form.techStack.trim() || undefined,
         leadId: lead?.id ?? (pickedLeadId || undefined),
-        managerId: isCeo ? form.managerId || undefined : undefined,
+        // Left out when the server decides it — a delivery manager files
+        // their own project and is its manager.
+        managerId: isDeliveryManager ? undefined : form.managerId || undefined,
         teamLeadId: form.teamLeadId || undefined,
         totalHours,
         value: form.value ? int(form.value) : undefined,
@@ -382,22 +394,30 @@ export function NewProjectDrawer({
         </div>
         <div className="field">
           <label htmlFor="np-pm">Project manager</label>
-          {isCeo ? (
-            <select
-              id="np-pm"
-              className="select"
-              value={form.managerId}
-              onChange={(e) => setForm({ ...form, managerId: e.target.value })}
-            >
-              <option value="">No manager assigned</option>
-              {managers.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          ) : (
+          {isDeliveryManager ? (
             <input className="input" value={user?.name ?? ''} disabled />
+          ) : (
+            <>
+              <select
+                id="np-pm"
+                className="select"
+                value={form.managerId}
+                onChange={(e) => setForm({ ...form, managerId: e.target.value })}
+              >
+                <option value="">No manager assigned yet</option>
+                {managers.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                    {m.title ? ` — ${m.title}` : ''}
+                  </option>
+                ))}
+              </select>
+              <span className="hint">
+                {managers.length === 0
+                  ? `No manager in ${delivery?.name ?? 'the delivery team'} yet — it can be set later.`
+                  : `${delivery?.name ?? 'The delivery team'} runs the project, so its manager comes from there.`}
+              </span>
+            </>
           )}
         </div>
 

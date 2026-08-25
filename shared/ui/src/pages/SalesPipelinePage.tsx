@@ -212,9 +212,25 @@ export function SalesPipelinePage() {
   const { toast } = useToast();
   const isCeo = user?.role === "SUPER_ADMIN";
   const isEmployee = user?.role === "EMPLOYEE";
-  // Winning a deal creates the project, and that is a manager/admin action.
-  const canCreateProject =
-    user?.role === "SUPER_ADMIN" || user?.role === "MANAGER";
+  /**
+   * Winning a deal creates the project, so only someone who may file one can
+   * do it — managers and the CEO always, and a team lead from a department
+   * that files projects.
+   *
+   * Asked rather than assumed: which departments those are is a server rule,
+   * and the delivery-context route answers with the same permission the
+   * create route applies. A button that appears is a button that works.
+   */
+  const [canCreateProject, setCanCreateProject] = useState(
+    user?.role === "SUPER_ADMIN" || user?.role === "MANAGER",
+  );
+  useEffect(() => {
+    if (user?.role !== "TEAM_LEAD") return;
+    api
+      .get("/projects/delivery-context")
+      .then(() => setCanCreateProject(true))
+      .catch(() => setCanCreateProject(false));
+  }, [user?.role]);
   // Deleting a lead is supervisory — everyone except a plain employee.
   const canDelete = !!user && user.role !== "EMPLOYEE";
   // Managers, team leads and the CEO grow the pipeline vocabulary; employees
@@ -642,7 +658,7 @@ export function SalesPipelinePage() {
       if (!canCreateProject) {
         toast(
           "error",
-          "Only a manager or admin can win a deal — it creates the project.",
+          "Winning a deal creates its project — ask your manager or a delivery lead to convert it.",
         );
         return;
       }

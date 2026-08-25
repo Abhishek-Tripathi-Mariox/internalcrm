@@ -5,7 +5,8 @@ export type NotificationKind =
   | 'TASK_ASSIGNED'
   | 'TASK_MOVED'
   | 'CR_RAISED'
-  | 'PROJECT_ASSIGNED';
+  | 'PROJECT_ASSIGNED'
+  | 'TEAM_CHANGED';
 
 export interface NotifyEntry {
   kind: NotificationKind;

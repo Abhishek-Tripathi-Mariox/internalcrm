@@ -10,7 +10,17 @@ import { authenticate, requireRole, resolveDepartmentScope } from '../middleware
 import { recordAudit } from '../services/audit';
 
 export const employeesRouter = Router();
-employeesRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
+employeesRouter.use(authenticate);
+
+/**
+ * The directory itself — reading, editing and removing people — belongs to
+ * managers and the CEO.
+ *
+ * Creating one does not: a team lead builds their own team, through the same
+ * form and the same route, with the parts that are not theirs to decide
+ * (department, role, whose team) settled by the server instead of the client.
+ */
+const directory = requireRole('SUPER_ADMIN', 'MANAGER');
 
 export const userInclude = {
   department: { select: { id: true, name: true } },
@@ -77,6 +87,7 @@ async function resolveManagerId(
 // department's data (even by hand-editing the query string) returns 403.
 employeesRouter.get(
   '/',
+  directory,
   asyncHandler(async (req, res) => {
     const user = req.user!;
     const requestedDept =
@@ -134,6 +145,7 @@ employeesRouter.get(
 
 employeesRouter.get(
   '/:id',
+  directory,
   asyncHandler(async (req, res) => {
     const user = req.user!;
     const target = await prisma.user.findUnique({
@@ -155,6 +167,7 @@ employeesRouter.get(
  */
 employeesRouter.get(
   '/:id/overview',
+  directory,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const target = await prisma.user.findUnique({
@@ -190,16 +203,27 @@ const createSchema = z.object({
 
 employeesRouter.post(
   '/',
+  requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD'),
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(createSchema, req.body);
 
     let role: AssignableRole;
     let departmentId: string;
+    // A lead adds people to their own team, and that is the whole of it: an
+    // employee, in their department, reporting to them. None of the three is
+    // read from the body, so an old or hand-rolled client cannot widen it.
+    const asLead = actor.role === 'TEAM_LEAD';
     if (actor.role === 'SUPER_ADMIN') {
       role = body.role ?? 'EMPLOYEE';
       if (!body.departmentId) throw validationError('departmentId is required.');
       departmentId = body.departmentId;
+    } else if (asLead) {
+      if (body.role && body.role !== 'EMPLOYEE') {
+        throw forbidden('A team lead can only add employees.');
+      }
+      role = 'EMPLOYEE';
+      departmentId = resolveDepartmentScope(actor)!;
     } else {
       // Managers can only create members below them (employees and team
       // leads), and only inside their own department — role/departmentId from
@@ -220,10 +244,16 @@ employeesRouter.post(
     const existing = await prisma.user.findUnique({ where: { email: body.email } });
     if (existing) throw validationError('A user with this email already exists.');
 
-    const teamLeadIds = await resolveTeamLeadIds(body.teamLeadIds, role, departmentId);
+    const teamLeadIds = await resolveTeamLeadIds(
+      // A lead's new joiner reports to that lead — the field is not a choice
+      // they get to make about somebody else's team.
+      asLead ? [actor.id] : body.teamLeadIds,
+      role,
+      departmentId,
+    );
     // A manager creating a team lead defaults that lead to themselves.
     const managerId = await resolveManagerId(
-      body.managerId ?? (actor.role === 'MANAGER' ? actor.id : null),
+      asLead ? null : (body.managerId ?? (actor.role === 'MANAGER' ? actor.id : null)),
       role,
       departmentId,
     );
@@ -238,7 +268,9 @@ employeesRouter.post(
         title: body.title ?? null,
         phone: body.phone ?? null,
         joinedAt: body.joiningDate ? new Date(body.joiningDate) : null,
-        salary: body.salary ?? null,
+        // Pay is not a team lead's to set, even on someone they hired onto
+        // their own team.
+        salary: asLead ? null : (body.salary ?? null),
         skills: body.skills ?? null,
         notes: body.notes ?? null,
         avatarUrl: body.avatarUrl ?? null,
@@ -287,6 +319,7 @@ const updateSchema = z.object({
 
 employeesRouter.patch(
   '/:id',
+  directory,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(updateSchema, req.body);
@@ -435,6 +468,7 @@ employeesRouter.patch(
 
 employeesRouter.delete(
   '/:id',
+  directory,
   requireRole('SUPER_ADMIN'),
   asyncHandler(async (req, res) => {
     const actor = req.user!;

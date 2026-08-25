@@ -17,7 +17,19 @@ import { raiseAlert } from '../services/alert';
 // only; a foreign departmentId anywhere in the request returns 403).
 // Employees use /api/my/projects instead.
 export const projectsRouter = Router();
-projectsRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
+projectsRouter.use(authenticate);
+
+/**
+ * Running projects — reading, editing, milestones, documents — is manager and
+ * CEO work.
+ *
+ * Two routes are not: filing a new project, and asking where it will be
+ * delivered. A sales team lead converts the deal they won and a delivery lead
+ * files the work they are about to run, so both go through the same route the
+ * managers use, with the same rules applied to what they send.
+ */
+const manage = requireRole('SUPER_ADMIN', 'MANAGER');
+const fileProject = requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD');
 
 /**
  * The TEAM_LEAD running a project: optional, but when set must be a real lead
@@ -25,6 +37,38 @@ projectsRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
  * team pickers to that lead's people.
  */
 const DELIVERY_DEPARTMENT = 'Technology';
+
+/**
+ * The two departments whose team leads may file a project.
+ *
+ * Sales, because the lead they won cannot be marked won without one, and
+ * delivery, because they are the ones about to run it. A lead anywhere else
+ * has no project to file — and if that changes, this list is the one place
+ * that says so.
+ */
+const FILING_DEPARTMENTS = [DELIVERY_DEPARTMENT, 'Sales'];
+
+/**
+ * Whether this person may file a new project at all.
+ *
+ * Managers and the CEO always may. A team lead may only from one of the two
+ * departments a project actually comes out of — checked by name, because that
+ * is exactly what the rule above is about.
+ */
+async function assertMayFileProject(actor: AuthUser): Promise<void> {
+  if (actor.role !== 'TEAM_LEAD') return;
+  const department = actor.departmentId
+    ? await prisma.department.findUnique({
+        where: { id: actor.departmentId },
+        select: { name: true },
+      })
+    : null;
+  if (!department || !FILING_DEPARTMENTS.includes(department.name)) {
+    throw forbidden(
+      `Only ${FILING_DEPARTMENTS.join(' and ')} team leads can create projects.`,
+    );
+  }
+}
 
 /**
  * Which department delivers a new project.
@@ -112,6 +156,7 @@ async function resolveProjectLead(
 
 projectsRouter.get(
   '/',
+  manage,
   asyncHandler(async (req, res) => {
     const requestedDept =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
@@ -200,7 +245,9 @@ projectsRouter.get(
  */
 projectsRouter.get(
   '/delivery-context',
+  fileProject,
   asyncHandler(async (req, res) => {
+    await assertMayFileProject(req.user!);
     const departmentId = await resolveDeliveryDepartment(req.user!);
     const department = await prisma.department.findUniqueOrThrow({
       where: { id: departmentId },
@@ -221,6 +268,7 @@ projectsRouter.get(
 
 projectsRouter.get(
   '/:id',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const project = await prisma.project.findUnique({
@@ -274,8 +322,10 @@ async function nextProjectCode(): Promise<string> {
 
 projectsRouter.post(
   '/',
+  fileProject,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
+    await assertMayFileProject(actor);
     const body = parseBody(createSchema, req.body);
 
     // The form does not ask which department delivers: projects are delivery
@@ -334,7 +384,16 @@ projectsRouter.post(
       managerId = manager.id;
     }
 
-    const teamLeadId = await resolveProjectLead(body.teamLeadId, departmentId);
+    // A delivery lead filing their own work runs it unless they say otherwise;
+    // a sales lead converting a deal does not, the same way a sales manager
+    // does not become the technology team's project manager.
+    const teamLeadId = await resolveProjectLead(
+      body.teamLeadId ??
+        (actor.role === 'TEAM_LEAD' && actor.departmentId === departmentId
+          ? actor.id
+          : undefined),
+      departmentId,
+    );
 
     // A project can be born out of a won lead. When it is, the client details
     // come from the lead rather than being retyped — that is the whole point
@@ -490,6 +549,7 @@ const updateSchema = z.object({
 
 projectsRouter.patch(
   '/:id',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(updateSchema, req.body);
@@ -644,6 +704,7 @@ const crCreateSchema = z.object({
 
 projectsRouter.post(
   '/:id/change-requests',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(crCreateSchema, req.body);
@@ -900,6 +961,7 @@ const milestoneUpdateSchema = z
 
 projectsRouter.patch(
   '/:id/milestones/:milestoneId',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(milestoneUpdateSchema, req.body);
@@ -1092,6 +1154,7 @@ const milestoneCreateSchema = z.object({
 
 projectsRouter.post(
   '/:id/milestones',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(milestoneCreateSchema, req.body);
@@ -1187,6 +1250,7 @@ const documentSchema = z.object({
 
 projectsRouter.post(
   '/:id/documents',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const body = parseBody(documentSchema, req.body);
@@ -1226,6 +1290,7 @@ projectsRouter.post(
 
 projectsRouter.delete(
   '/:id/documents/:docId',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const doc = await prisma.projectDocument.findUnique({
@@ -1269,6 +1334,7 @@ projectsRouter.delete(
  */
 projectsRouter.get(
   '/:id/time',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const project = await prisma.project.findUnique({
@@ -1410,6 +1476,7 @@ projectsRouter.get(
 
 projectsRouter.get(
   '/:id/activity',
+  manage,
   asyncHandler(async (req, res) => {
     const actor = req.user!;
     const project = await prisma.project.findUnique({

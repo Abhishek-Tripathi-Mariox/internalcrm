@@ -17,6 +17,8 @@ import { KanbanBoard } from "../components/KanbanBoard";
 import { useToast } from "../components/Toast";
 import { useAuth } from "../auth";
 import { Avatar } from "../components/Avatar";
+import { AddTeamMemberDrawer } from "../components/AddTeamMemberDrawer";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { MemberDetailDrawer } from "../components/MemberDetailDrawer";
 import { MemberTimesheetDrawer } from "../components/MemberTimesheetDrawer";
 import {
@@ -59,6 +61,9 @@ export function MyTeamPage() {
   const [resetting, setResetting] = useState<ResetTarget | null>(null);
   const [sheetFor, setSheetFor] = useState<{ id: string; name: string } | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
+  const [addingMember, setAddingMember] = useState(false);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
   const [view, setView] = useState<"board" | "list" | "bugs">("board");
   const {
     options: taskOptions,
@@ -94,6 +99,26 @@ export function MyTeamPage() {
   useEffect(() => {
     load();
   }, []);
+
+  const removeMember = async () => {
+    if (!removing) return;
+    setRemoveBusy(true);
+    try {
+      await api.delete(`/my/team/members/${removing.id}`);
+      toast("success", `${removing.name} no longer reports to you.`);
+      // The person stays employed — only the reporting line goes.
+      if (selected === removing.id) setSelected("");
+      setRemoving(null);
+      await load();
+    } catch (err) {
+      toast(
+        "error",
+        err instanceof ApiError ? err.message : "Could not remove that member.",
+      );
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
 
   const visibleTasks = useMemo(
     () => (selected ? tasks.filter((t) => t.assignee?.id === selected) : tasks),
@@ -229,13 +254,29 @@ export function MyTeamPage() {
           <EmptyState
             icon="users"
             title="No team members yet"
-            message="When your manager assigns people to report to you, they will show up here."
+            message="Add people from your department, or wait for your manager to assign them."
           />
+          <div className="row" style={{ justifyContent: "center", paddingBottom: 16 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setAddingMember(true)}
+            >
+              <Icon name="plus" size={16} /> Add team member
+            </button>
+          </div>
         </div>
       ) : (
         <>
           <div className="section-head">
             <h2>Members</h2>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setAddingMember(true)}
+            >
+              <Icon name="plus" size={16} /> Add member
+            </button>
           </div>
           <div
             className="dept-cards"
@@ -313,6 +354,17 @@ export function MyTeamPage() {
                         title="Reset password"
                       >
                         <Icon name="lock" size={16} />
+                      </button>
+                      {/* Takes them off this team, nothing more — the account
+                          and their work are untouched. */}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => setRemoving({ id: m.id, name: m.name })}
+                        aria-label={`Remove ${m.name} from your team`}
+                        title="Remove from team"
+                      >
+                        <Icon name="close" size={16} />
                       </button>
                     </div>
                   </div>
@@ -514,6 +566,23 @@ export function MyTeamPage() {
       />
 
       {/* A lead can look, but not edit — that stays with the manager. */}
+      <AddTeamMemberDrawer
+        open={addingMember}
+        onClose={() => setAddingMember(false)}
+        onAdded={() => void load()}
+      />
+
+      <ConfirmDialog
+        open={!!removing}
+        title="Remove from your team?"
+        message={`${removing?.name ?? "They"} will stop reporting to you. Their account, tasks and hours stay exactly as they are.`}
+        confirmLabel="Remove"
+        danger
+        busy={removeBusy}
+        onConfirm={() => void removeMember()}
+        onCancel={() => setRemoving(null)}
+      />
+
       <MemberDetailDrawer
         memberId={viewing}
         source="team"

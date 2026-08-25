@@ -19,6 +19,7 @@ import { useAuth } from "../auth";
 import { Avatar } from "../components/Avatar";
 import { Drawer } from "../components/Drawer";
 import { FilePreview } from "../components/FilePreview";
+import { NewProjectDrawer } from "./NewProjectDrawer";
 import { PageHeader } from "../components/PageHeader";
 import { Pagination } from "../components/Pagination";
 import { TaskDetailDrawer } from "../components/TaskDetailDrawer";
@@ -59,6 +60,24 @@ export function MyProjectsPage() {
     url: string;
     size: number;
   } | null>(null);
+  const [filing, setFiling] = useState(false);
+  /**
+   * Whether this lead may file a project.
+   *
+   * Asked rather than worked out here: which departments may is a server rule,
+   * and a copy of it in the UI is a second place for it to be wrong. The
+   * delivery-context route answers with the same permission the create route
+   * applies, so a button that appears is a button that works.
+   */
+  const [canFile, setCanFile] = useState(false);
+
+  useEffect(() => {
+    if (user?.role !== "TEAM_LEAD") return;
+    api
+      .get("/projects/delivery-context")
+      .then(() => setCanFile(true))
+      .catch(() => setCanFile(false));
+  }, [user?.role]);
 
   // Projects page server-side; the task list stays whole because the drawer
   // needs "my tasks in this project" for whichever card is opened.
@@ -127,13 +146,28 @@ export function MyProjectsPage() {
       <PageHeader
         title="My Projects"
         subtitle="Projects you are assigned to. Open one for milestones, team and documents."
+        actions={
+          canFile && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setFiling(true)}
+            >
+              <Icon name="plus" size={16} /> New Project
+            </button>
+          )
+        }
       />
       {data.total === 0 ? (
         <div className="card">
           <EmptyState
             icon="briefcase"
             title="No projects assigned"
-            message="When a manager assigns you to a project, it will show up here."
+            message={
+              canFile
+                ? "Nothing yet. Use New Project to file one — a won deal becomes a project here."
+                : "When a manager assigns you to a project, it will show up here."
+            }
           />
         </div>
       ) : (
@@ -557,6 +591,17 @@ export function MyProjectsPage() {
           onClose={() => setPreviewDoc(null)}
         />
       )}
+
+      <NewProjectDrawer
+        open={filing}
+        onClose={() => setFiling(false)}
+        onCreated={() => {
+          setFiling(false);
+          // Back to the first page: the new one is the most recent.
+          setPage(1);
+          void load(1);
+        }}
+      />
     </>
   );
 }

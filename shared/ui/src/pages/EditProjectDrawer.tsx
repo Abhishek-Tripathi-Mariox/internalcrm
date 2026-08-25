@@ -382,7 +382,14 @@ export function EditProjectDrawer({
                 ))}
               </select>
             ) : (
-              <input className="input" value={project.manager?.name ?? user?.name ?? ''} disabled />
+              // Never the viewer's own name as a fallback: a sales manager can
+              // reach the project they filed, and they are not its manager —
+              // the delivery team's is, or nobody's yet.
+              <input
+                className="input"
+                value={project.manager?.name ?? 'Not assigned'}
+                disabled
+              />
             )}
           </div>
           <div className="field">

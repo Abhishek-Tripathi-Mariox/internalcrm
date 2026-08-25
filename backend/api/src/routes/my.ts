@@ -89,16 +89,26 @@ myRouter.get(
     // on — otherwise a lead who is not personally assigned sees nothing while
     // their team is busy. For an employee this is just their own assignments.
     const visibleIds = await teamScopeIds(user);
-    const assignments = await prisma.projectAssignment.findMany({
-      where: { userId: { in: visibleIds } },
-      include: { project: { include: projectInclude } },
-      orderBy: { createdAt: 'desc' },
-    });
+    const [assignments, filed] = await Promise.all([
+      prisma.projectAssignment.findMany({
+        where: { userId: { in: visibleIds } },
+        include: { project: { include: projectInclude } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      // Plus anything they filed themselves. A sales lead converting a deal
+      // staffs it with the delivery team and is on none of it — without this
+      // the project they just created would vanish the moment they saved.
+      prisma.project.findMany({
+        where: { createdById: user.id },
+        include: projectInclude,
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
     // One project can arrive once per assigned member — keep the first.
     const seen = new Set<string>();
-    const projects = assignments
-      .map((a) => a.project)
-      .filter((project) => !seen.has(project.id) && seen.add(project.id));
+    const projects = [...assignments.map((a) => a.project), ...filed].filter(
+      (project) => !seen.has(project.id) && seen.add(project.id),
+    );
     // Commercial figures are dropped and hour allocations are narrowed to the
     // viewer (plus their team, for a lead) — see toScopedProjectDto.
     const dtos = projects.map((project) => toScopedProjectDto(project, visibleIds));
@@ -216,6 +226,53 @@ myRouter.get(
       completedTasks: done.find((d) => d.assigneeId === m.id)?._count._all ?? 0,
     }));
     res.json({ items });
+  }),
+);
+
+/**
+ * The one rule the team-membership route turns on: their own department's
+ * employees, and nobody else.
+ */
+async function candidateForTeam(user: { id: string; departmentId: string | null }, userId: string) {
+  if (!user.departmentId) throw forbidden('Your account is not assigned to a department.');
+  if (userId === user.id) throw validationError('You cannot add yourself to your own team.');
+  const target = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, name: true, role: true, departmentId: true },
+  });
+  // A person in another department reads as missing rather than refused: a
+  // lead has no business learning who else the company employs from an error.
+  if (!target || target.departmentId !== user.departmentId) {
+    throw notFound('Member not found.');
+  }
+  if (target.role !== 'EMPLOYEE') {
+    throw validationError('Only employees report to a team lead.');
+  }
+  return target;
+}
+
+myRouter.delete(
+  '/team/members/:userId',
+  asyncHandler(async (req, res) => {
+    const user = req.user!;
+    if (user.role !== 'TEAM_LEAD') throw forbidden('Only team leads have a team.');
+    const target = await candidateForTeam(user, req.params.userId);
+
+    const removed = await prisma.teamMembership.deleteMany({
+      where: { memberId: target.id, leadId: user.id },
+    });
+    if (removed.count === 0) throw notFound('Member not found.');
+
+    await recordAudit(req, {
+      action: 'UNASSIGN',
+      entityType: 'User',
+      entityId: target.id,
+      entityLabel: `${target.name} left ${user.name}'s team`,
+      departmentId: user.departmentId,
+      oldValue: { teamLead: user.name },
+    });
+
+    res.status(204).end();
   }),
 );
 

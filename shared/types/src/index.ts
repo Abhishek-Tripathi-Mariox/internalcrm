@@ -878,6 +878,7 @@ export type NotificationKind =
   | 'TASK_MOVED'
   | 'CR_RAISED'
   | 'PROJECT_ASSIGNED'
+  | 'TEAM_CHANGED'
   | 'FOLLOW_UP_DUE'
   | 'DEADLINE_NEAR'
   | 'PASSWORD_REQUEST';
