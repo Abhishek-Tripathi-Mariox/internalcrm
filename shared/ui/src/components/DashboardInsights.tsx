@@ -88,6 +88,31 @@ export function DashboardInsights({
   const hrefFor = projectHref ?? ((id: string) => `${basePath}/projects/${id}`);
 
   const maxStageValue = Math.max(1, ...data.pipeline.map((s) => s.value));
+
+  /**
+   * What the stage bars do not say: how much of this pipeline actually closes.
+   *
+   * All of it comes off the stage counts already on screen — no second call,
+   * and no number here can disagree with the bars beside it.
+   */
+  const deal = (() => {
+    const countOf = (stage: string) =>
+      data.pipeline.find((s) => s.stage === stage)?.count ?? 0;
+    const total = data.pipeline.reduce((n, s) => n + s.count, 0);
+    const won = countOf("WON");
+    const lost = countOf("LOST");
+    const closed = won + lost;
+    const open = total - closed;
+    return {
+      total,
+      won,
+      lost,
+      open,
+      // Null, not zero: nothing closed yet is not a 0% win rate.
+      winRate: closed > 0 ? Math.round((won / closed) * 100) : null,
+      avgOpen: open > 0 ? data.pipelineOpenValue / open : null,
+    };
+  })();
   // No previous month to compare against is not a 100% jump.
   const monthDelta =
     data.delivery.hoursPrevMonth > 0
@@ -112,6 +137,10 @@ export function DashboardInsights({
           {ATTENTION_ITEMS.filter((i) => !hideTiles.includes(i.key)).map(
             ({ key, label, path, icon }) => {
               const n = data.attention[key];
+              // Null means the server says this is not the viewer's work at
+              // all. A zero is still shown — that is "clean", which is worth
+              // knowing; null is "not yours", which is not a tile.
+              if (n === null) return null;
               return (
                 <Link
                   key={key}
@@ -244,50 +273,97 @@ export function DashboardInsights({
 
       {/* No leads in scope means sales is not this person's job. */}
       {data.pipeline.length > 0 && (
-        <div className="card">
-          <div className="row spread" style={{ marginBottom: 12 }}>
-            <div className="card-title" style={{ marginBottom: 0 }}>
+        <div className="two-col">
+          <div className="card">
+            <div className="row spread" style={{ marginBottom: 12 }}>
+              <div className="card-title" style={{ marginBottom: 0 }}>
+                <span className="row" style={{ gap: 8 }}>
+                  <Icon name="trending" size={17} /> Sales pipeline
+                </span>
+              </div>
+              <Link to={`${basePath}/sales`}>Open →</Link>
+            </div>
+            <div className="summary-boxes">
+              <div className="summary-box">
+                <div className="sb-value">
+                  {formatINRCompact(data.pipelineOpenValue)}
+                </div>
+                <div className="sb-label">Open value</div>
+              </div>
+              <div className="summary-box">
+                <div className="sb-value">
+                  {formatINRCompact(data.pipelineWonValue)}
+                </div>
+                <div className="sb-label">Won</div>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              {data.pipeline.map((s) => (
+                <div key={s.stage}>
+                  <div className="row spread" style={{ marginBottom: 4 }}>
+                    <span style={{ fontSize: 13 }}>
+                      {stageLabel(s.stage)}{" "}
+                      <span className="muted">· {s.count}</span>
+                    </span>
+                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      {formatINRCompact(s.value)}
+                    </span>
+                  </div>
+                  <div className="progress">
+                    <span
+                      style={{
+                        width: `${Math.round((s.value / maxStageValue) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card">
+            <div className="card-title">
               <span className="row" style={{ gap: 8 }}>
-                <Icon name="trending" size={17} /> Sales pipeline
+                <Icon name="chart" size={17} /> Deal flow
               </span>
             </div>
-            <Link to={`${basePath}/sales`}>Open →</Link>
-          </div>
-          <div className="summary-boxes">
-            <div className="summary-box">
-              <div className="sb-value">
-                {formatINRCompact(data.pipelineOpenValue)}
+            <div className="summary-boxes">
+              <div className="summary-box">
+                <div className="sb-value">{deal.open}</div>
+                <div className="sb-label">Open deals</div>
               </div>
-              <div className="sb-label">Open value</div>
-            </div>
-            <div className="summary-box">
-              <div className="sb-value">
-                {formatINRCompact(data.pipelineWonValue)}
-              </div>
-              <div className="sb-label">Won</div>
-            </div>
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-            {data.pipeline.map((s) => (
-              <div key={s.stage}>
-                <div className="row spread" style={{ marginBottom: 4 }}>
-                  <span style={{ fontSize: 13 }}>
-                    {stageLabel(s.stage)}{" "}
-                    <span className="muted">· {s.count}</span>
-                  </span>
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                    {formatINRCompact(s.value)}
-                  </span>
+              <div className="summary-box">
+                <div className="sb-value">
+                  {deal.winRate === null ? "—" : `${deal.winRate}%`}
                 </div>
-                <div className="progress">
-                  <span
-                    style={{
-                      width: `${Math.round((s.value / maxStageValue) * 100)}%`,
-                    }}
-                  />
+                <div className="sb-label">
+                  {deal.winRate === null ? "Nothing closed yet" : "Win rate"}
                 </div>
               </div>
-            ))}
+            </div>
+            <dl className="kv-grid" style={{ marginTop: 12 }}>
+              <dt>Leads in scope</dt>
+              <dd>{deal.total}</dd>
+              <dt>Won · lost</dt>
+              <dd>
+                {deal.won} · {deal.lost}
+              </dd>
+              <dt>Average open deal</dt>
+              <dd>
+                {deal.avgOpen === null ? (
+                  <span className="muted">—</span>
+                ) : (
+                  formatINRCompact(deal.avgOpen)
+                )}
+              </dd>
+            </dl>
+            <span className="hint">
+              {/* Say what the rate is out of, so nobody reads it as a share of
+                  the whole pipeline. */}
+              {deal.winRate === null
+                ? "The rate appears once a deal is won or lost."
+                : `Won out of the ${deal.won + deal.lost} deals that closed.`}
+            </span>
           </div>
         </div>
       )}

@@ -292,6 +292,14 @@ export function MyWorkPage() {
             <h3 className="drawer-section-title">
               <Icon name="tasks" size={16} /> Time booked
             </h3>
+            {detail.autoEndReason && (
+              <div className="ts-daynote" style={{ marginBottom: 10 }}>
+                <Icon name="clock" size={13} />
+                {/* Above the booked hours on purpose: it explains why there
+                    are none, which is the first question the row raises. */}
+                <span>{detail.autoEndReason}</span>
+              </div>
+            )}
             {detail.summary && (
               <div className="ts-daynote" style={{ marginBottom: 10 }}>
                 <Icon name="chat" size={13} />

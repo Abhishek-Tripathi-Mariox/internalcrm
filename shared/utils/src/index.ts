@@ -145,3 +145,130 @@ export function formatINRCompact(n: number): string {
   if (n >= 1e5) return '₹' + (n / 1e5).toFixed(n % 1e5 === 0 ? 0 : 1) + 'L';
   return formatINR(n);
 }
+
+// ---- CSV export ----
+
+/**
+ * One value, safe to sit in a CSV cell.
+ *
+ * Two separate hazards, both real: a comma, quote or newline breaks the row
+ * apart, and a leading `=`, `+`, `-` or `@` makes Excel treat the text as a
+ * formula — so a lead whose name someone typed as "=cmd|..." becomes an
+ * instruction the moment the file is opened. The apostrophe prefix is what
+ * spreadsheets read as "this is text".
+ */
+function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  let s = String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * CSV text back into rows of cells.
+ *
+ * Hand-written rather than split(',') because the files this reads are the
+ * ones we hand out: a requirement containing a comma, a quoted note spanning
+ * two lines, a doubled quote inside a quoted cell. Splitting on commas turns
+ * every one of those into a row with the wrong number of columns, silently.
+ *
+ * Blank lines are dropped; a trailing newline does not become an empty row.
+ */
+export function parseCsv(text: string): string[][] {
+  // Excel writes a BOM; left in place it becomes part of the first header.
+  const src = text.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        // A doubled quote inside a quoted cell is one literal quote.
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      // CRLF is one break, not two.
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(cell);
+      cell = '';
+      if (row.some((c) => c.trim() !== '')) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim() !== '')) rows.push(row);
+  return rows.map((r) => r.map((c) => c.trim()));
+}
+
+export interface CsvColumn<T> {
+  /** Header text, exactly as it should read in the sheet. */
+  header: string;
+  value: (row: T) => unknown;
+}
+
+/** Rows and columns to CSV text, headers first. */
+export function toCsv<T>(rows: T[], columns: Array<CsvColumn<T>>): string {
+  const lines = [columns.map((c) => csvCell(c.header)).join(',')];
+  for (const row of rows) {
+    lines.push(columns.map((c) => csvCell(c.value(row))).join(','));
+  }
+  // CRLF: what every spreadsheet expects, and what Excel needs on Windows.
+  return lines.join('\r\n');
+}
+
+/**
+ * Hands the file to the browser.
+ *
+ * The BOM is not decoration — without it Excel reads the file as the local
+ * codepage, and every name with an accent or a rupee sign arrives mangled.
+ */
+export function downloadCsv(filename: string, csv: string): void {
+  downloadText(
+    filename.endsWith('.csv') ? filename : `${filename}.csv`,
+    // The BOM belongs to the spreadsheet case only.
+    '﻿' + csv,
+    'text/csv',
+  );
+}
+
+/** Hands any text file to the browser, named exactly as asked. */
+export function downloadText(filename: string, text: string, mime = 'text/plain'): void {
+  const blob = new Blob([text], { type: `${mime};charset=utf-8;` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Revoked on the next tick: doing it synchronously can cancel the download
+  // in some browsers before it has read the blob.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/** `leads-2026-08-27.csv` — a name that sorts and says when it was taken. */
+export function stampedFilename(prefix: string, at = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${prefix}-${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}.csv`;
+}
+
+export * from './salesReport';

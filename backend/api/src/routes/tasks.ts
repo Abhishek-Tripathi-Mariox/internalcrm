@@ -169,7 +169,6 @@ tasksRouter.get(
 const createSchema = z.object({
   title: z.string().trim().min(2).max(140),
   description: z.string().trim().max(500).optional(),
-  departmentId: z.string().optional(),
   projectId: z.string().min(1),
   milestoneId: z.string().min(1),
   assigneeId: z.string().optional(),
@@ -187,17 +186,17 @@ tasksRouter.post(
     const actor = req.user!;
     const body = parseBody(createSchema, req.body);
 
-    let departmentId: string;
-    if (actor.role === 'SUPER_ADMIN') {
-      if (!body.departmentId) throw validationError('departmentId is required.');
-      departmentId = body.departmentId;
-      const dept = await prisma.department.findUnique({ where: { id: departmentId } });
-      if (!dept) throw validationError('Department does not exist.');
-    } else {
-      if (body.departmentId && body.departmentId !== actor.departmentId) {
-        throw forbidden('You can only create tasks in your own department.');
-      }
-      departmentId = resolveDepartmentScope(actor)!;
+    // The form does not ask which department: a task is work on a project, and
+    // the project already belongs to one. Asking twice is how a task ends up
+    // filed somewhere its own project is not.
+    const project = await prisma.project.findUnique({
+      where: { id: body.projectId },
+      select: { departmentId: true },
+    });
+    if (!project) throw validationError('Project does not exist.');
+    const departmentId = project.departmentId;
+    if (actor.role !== 'SUPER_ADMIN' && departmentId !== actor.departmentId) {
+      throw forbidden("You can only create tasks on your own department's projects.");
     }
 
     await assertValidTaskVocabulary(body.status, body.priority);
@@ -267,7 +266,34 @@ tasksRouter.post(
   }),
 );
 
-// Project/milestone can be changed but never removed from a task.
+/**
+ * A task stays where it was filed.
+ *
+ * Its allocated hours were checked against one milestone's budget and one
+ * member's share of it when it was created. Moving it later moves booked
+ * hours out of one budget into another without either of those checks being
+ * re-run, and the history reads as if the work had always been there. The
+ * same value sent back is not a move, so a client that posts the whole form
+ * is fine; a different one is refused rather than quietly applied.
+ */
+export function assertTaskStaysPut(
+  task: { projectId: string | null; milestoneId: string | null },
+  body: { projectId?: string; milestoneId?: string },
+): void {
+  if (body.projectId !== undefined && body.projectId !== task.projectId) {
+    throw validationError(
+      "A task cannot be moved to another project. Close it and raise it where it belongs.",
+    );
+  }
+  if (body.milestoneId !== undefined && body.milestoneId !== task.milestoneId) {
+    throw validationError(
+      "A task cannot be moved to another milestone — its hours were budgeted against this one.",
+    );
+  }
+}
+
+// Project/milestone travel with the task and cannot be changed after it is
+// filed — see assertTaskStaysPut.
 const updateSchema = z.object({
   title: z.string().trim().min(2).max(140).optional(),
   description: z.string().trim().max(500).nullable().optional(),
@@ -314,6 +340,7 @@ tasksRouter.patch(
     // Validate against the task's effective state after this patch, so a
     // project change without a matching milestone/assignee change fails
     // loudly instead of leaving an inconsistent link.
+    assertTaskStaysPut(task, body);
     const effectiveProjectId = body.projectId === undefined ? task.projectId : body.projectId;
     const effectiveMilestoneId =
       body.milestoneId === undefined ? task.milestoneId : body.milestoneId;

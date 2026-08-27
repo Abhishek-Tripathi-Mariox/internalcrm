@@ -20,6 +20,7 @@ const KIND_ICON: Record<NotificationKind, IconName> = {
   CR_RAISED: 'edit',
   PROJECT_ASSIGNED: 'briefcase',
   TEAM_CHANGED: 'users',
+  WORKDAY_AUTO_ENDED: 'clock',
   FOLLOW_UP_DUE: 'clock',
   DEADLINE_NEAR: 'warning',
   PASSWORD_REQUEST: 'lock',

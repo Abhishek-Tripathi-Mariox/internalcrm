@@ -18,6 +18,7 @@ import {
   type UserDto,
 } from "../../../types/src/index";
 import {
+  downloadCsv,
   firstName,
   formatDate,
   formatDateTime,
@@ -25,14 +26,19 @@ import {
   formatINRCompact,
   formatRelativeDateTime,
   initials,
+  stampedFilename,
+  toCsv,
 } from "../../../utils/src/index";
 import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { AttachmentField } from "../components/AttachmentField";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { CopyButton } from "../components/CopyButton";
 import { Drawer } from "../components/Drawer";
+import { LeadImportDialog } from "../components/LeadImportDialog";
 import { PageHeader } from "../components/PageHeader";
 import { Pagination, usePagination } from "../components/Pagination";
+import { SalesReportDialog } from "../components/SalesReportDialog";
 import { StatCard } from "../components/StatCard";
 import { EmptyState, ErrorState, LoadingBlock } from "../components/States";
 import {
@@ -255,6 +261,8 @@ export function SalesPipelinePage() {
 
   // The lead being converted; drives the project drawer.
   const [winning, setWinning] = useState<LeadDto | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overCol, setOverCol] = useState<string | null>(null);
 
@@ -577,6 +585,39 @@ export function SalesPipelinePage() {
     fSource,
     user?.id,
   ]);
+
+  /**
+   * The leads on screen, as a spreadsheet.
+   *
+   * `filtered`, not everything loaded: the count on the button is the count in
+   * the file, so a filtered view exports what it shows rather than quietly
+   * handing over the whole pipeline.
+   */
+  const exportLeads = () => {
+    const csv = toCsv(filtered, [
+      { header: "code", value: (l) => l.code ?? "" },
+      { header: "name", value: (l) => l.name },
+      { header: "company", value: (l) => l.company ?? "" },
+      { header: "email", value: (l) => l.email ?? "" },
+      // As text: a spreadsheet reads 9812345678 as a number and drops the
+      // leading zero, and 91-98… becomes a subtraction.
+      { header: "phone", value: (l) => (l.phone ? `${l.phone}` : "") },
+      { header: "source", value: (l) => sourceLabel(l.source) },
+      { header: "status", value: (l) => leadStageChip(l.stage).label },
+      { header: "requirement", value: (l) => l.requirements ?? "" },
+      { header: "priority", value: (l) => l.priority },
+      { header: "value", value: (l) => l.value },
+      { header: "owner", value: (l) => l.assignee?.name ?? "" },
+      { header: "created by", value: (l) => l.createdBy?.name ?? "" },
+      { header: "created", value: (l) => l.createdAt.slice(0, 10) },
+      {
+        header: "next follow-up",
+        value: (l) => l.nextFollowUp?.slice(0, 10) ?? "",
+      },
+    ]);
+    downloadCsv(stampedFilename("leads"), csv);
+    toast("success", `Exported ${filtered.length} lead${filtered.length === 1 ? "" : "s"}.`);
+  };
 
   // List view pages through the same filtered set the board renders.
   const listPage = usePagination(
@@ -988,6 +1029,41 @@ export function SalesPipelinePage() {
         >
           <Icon name="user" size={15} /> My Leads
         </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={exportLeads}
+          disabled={filtered.length === 0}
+          title="Download the leads below as a CSV"
+        >
+          <Icon name="download" size={15} /> Export
+          {filtered.length > 0 && ` (${filtered.length})`}
+        </button>
+        {/* Bulk work on other people's pipelines, like the report — one bad
+            file can bury a team, so it stays with the hierarchy. */}
+        {!isEmployee && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setImportOpen(true)}
+            title="Load leads from a spreadsheet"
+          >
+            <Icon name="plus" size={15} /> Import
+          </button>
+        )}
+        {/* A report across other people's work — a supervisor's view, not a
+            salesperson's. Hidden rather than refused: an option that answers
+            403 is worse than one that was never offered. */}
+        {!isEmployee && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => setReportOpen(true)}
+            title="Generate the day's sales report"
+          >
+            <Icon name="file" size={15} /> Report
+          </button>
+        )}
         {(search || owner || fDate || myLeads || fActivity || fStage || fSource) && (
           <button
             type="button"
@@ -1149,6 +1225,35 @@ export function SalesPipelinePage() {
                               </span>
                             )}
                           </div>
+                          {(l.phone || l.email) && (
+                            /* On the card too: calling and mailing is the
+                               whole job here, and opening the drawer first
+                               just to copy a number is a step for nothing. */
+                            <div className="lead-contact">
+                              {l.phone && (
+                                <span title={l.phone}>
+                                  <Icon name="phone" size={12} />
+                                  <span className="txt">{l.phone}</span>
+                                  <CopyButton
+                                    value={l.phone}
+                                    label="phone number"
+                                    className="icon-btn xs"
+                                  />
+                                </span>
+                              )}
+                              {l.email && (
+                                <span title={l.email}>
+                                  <Icon name="mail" size={12} />
+                                  <span className="txt">{l.email}</span>
+                                  <CopyButton
+                                    value={l.email}
+                                    label="email"
+                                    className="icon-btn xs"
+                                  />
+                                </span>
+                              )}
+                            </div>
+                          )}
                           <div className="lead-info">
                             <span>
                               {lastActivityAt
@@ -1217,10 +1322,19 @@ export function SalesPipelinePage() {
                           </div>
                         </td>
                         <td>
-                          <div>
-                            {l.email ?? <span className="muted">—</span>}
+                          {/* Copy sits on the value, not in a row menu: the
+                              job here is to paste an address into a mail
+                              client, and that should be one click. */}
+                          <div className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                            <span>{l.email ?? <span className="muted">—</span>}</span>
+                            {l.email && <CopyButton value={l.email} label="email" />}
                           </div>
-                          {l.phone && <div className="cell-sub">{l.phone}</div>}
+                          {l.phone && (
+                            <div className="row" style={{ gap: 4, flexWrap: "nowrap" }}>
+                              <span className="cell-sub">{l.phone}</span>
+                              <CopyButton value={l.phone} label="phone number" />
+                            </div>
+                          )}
                         </td>
                         <td>
                           <Tag>{sourceLabel(l.source)}</Tag>
@@ -1933,6 +2047,21 @@ export function SalesPipelinePage() {
           </span>
         </div>
       </Drawer>
+      <LeadImportDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={(n) => {
+          toast("success", `Imported ${n} lead${n === 1 ? "" : "s"}.`);
+          void load();
+        }}
+      />
+
+      <SalesReportDialog
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        sourceLabel={sourceLabel}
+      />
+
       {/* Winning a deal opens the project it becomes. */}
       <NewProjectDrawer
         open={!!winning}

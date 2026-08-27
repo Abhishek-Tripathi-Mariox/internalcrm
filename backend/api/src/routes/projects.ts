@@ -283,6 +283,9 @@ projectsRouter.get(
   }),
 );
 
+/** A data URL, which is how every attachment in this app travels. */
+const ATTACHMENT_RE = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+$/;
+
 const createSchema = z.object({
   name: z.string().trim().min(2).max(100),
   clientName: z.string().trim().max(80).optional(),
@@ -307,6 +310,27 @@ const createSchema = z.object({
       }),
     )
     .max(30),
+  /**
+   * Files that arrive with the project — a signed contract, the scope
+   * document. The same shape the documents tab posts one at a time, so a file
+   * attached here is a file like any other rather than a second kind.
+   *
+   * Capped at five: the whole project, milestones and files travel in one
+   * request body, and a form that lets someone attach twenty scans is a form
+   * that fails at the door with nothing saved.
+   */
+  documents: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(200),
+        url: z.string().regex(ATTACHMENT_RE).max(15_000_000),
+        size: z.number().int().min(0).max(11_000_000).optional(),
+        /** What the file is. Asked for because "scan_002.pdf" names nothing. */
+        label: z.string().trim().min(2).max(80),
+      }),
+    )
+    .max(5)
+    .optional(),
 });
 
 async function nextProjectCode(): Promise<string> {
@@ -454,6 +478,17 @@ projectsRouter.post(
         assignments: {
           create: memberIds.map((userId) => ({ userId })),
         },
+        documents: body.documents
+          ? {
+              create: body.documents.map((d) => ({
+                name: d.name,
+                label: d.label,
+                url: d.url,
+                size: d.size ?? 0,
+                uploadedById: actor.id,
+              })),
+            }
+          : undefined,
       },
       include: projectInclude,
     });
@@ -472,6 +507,7 @@ projectsRouter.post(
         totalHours: created.totalHours,
         deadline: created.deadline?.toISOString() ?? null,
         milestones: body.milestones.map((m) => `${m.name} (${m.hours}h)`),
+        documents: body.documents?.map((d) => d.label) ?? [],
       },
     });
     if (memberIds.length > 0) {
@@ -669,7 +705,6 @@ projectsRouter.patch(
 
 // ---- Change requests ----
 
-const ATTACHMENT_RE = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+$/;
 
 const crCreateSchema = z.object({
   title: z.string().trim().min(2).max(140),
@@ -1285,6 +1320,79 @@ projectsRouter.post(
       include: projectInclude,
     });
     res.status(201).json({ item: toProjectDto(full) });
+  }),
+);
+
+/**
+ * Renaming a document, or replacing the file behind it.
+ *
+ * The heading is the part that goes wrong: files are attached in a hurry and
+ * labelled "doc", and until now the only way to fix one was to delete it and
+ * upload it again — which loses who filed it and when. The bytes can be
+ * replaced too, for the case where the wrong version went up.
+ */
+const documentUpdateSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    label: z.string().trim().min(2).max(80).optional(),
+    url: z.string().regex(ATTACHMENT_RE).max(15_000_000).optional(),
+    size: z.number().int().min(0).max(11_000_000).optional(),
+  })
+  .refine((b) => b.name !== undefined || b.label !== undefined || b.url !== undefined, {
+    message: 'Nothing to change.',
+  })
+  // Size describes the bytes, so it only means anything alongside them.
+  .refine((b) => b.size === undefined || b.url !== undefined, {
+    message: 'A new size needs the new file with it.',
+  });
+
+projectsRouter.patch(
+  '/:id/documents/:docId',
+  manage,
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const body = parseBody(documentUpdateSchema, req.body);
+
+    const doc = await prisma.projectDocument.findUnique({
+      where: { id: req.params.docId },
+      include: {
+        project: { select: { id: true, name: true, departmentId: true, createdById: true } },
+      },
+    });
+    if (!doc || doc.projectId !== req.params.id) throw notFound('Document not found.');
+    if (managerOutOfReach(actor, doc.project)) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    const updated = await prisma.projectDocument.update({
+      where: { id: doc.id },
+      data: {
+        name: body.name ?? doc.name,
+        label: body.label ?? doc.label,
+        ...(body.url ? { url: body.url, size: body.size ?? 0 } : {}),
+      },
+    });
+
+    await recordAudit(req, {
+      action: 'UPDATE',
+      entityType: 'ProjectDocument',
+      entityId: doc.id,
+      entityLabel: updated.label ?? updated.name,
+      departmentId: doc.project.departmentId,
+      oldValue: { name: doc.name, label: doc.label },
+      newValue: {
+        name: updated.name,
+        label: updated.label,
+        // The bytes never reach the trail — only whether they changed.
+        fileReplaced: !!body.url,
+      },
+    });
+
+    const full = await prisma.project.findUniqueOrThrow({
+      where: { id: doc.projectId },
+      include: projectInclude,
+    });
+    res.json({ item: toProjectDto(full) });
   }),
 );
 

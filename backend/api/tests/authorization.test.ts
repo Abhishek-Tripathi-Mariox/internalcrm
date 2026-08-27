@@ -3,6 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../src/app';
 import { prisma } from '../src/lib/prisma';
+import { AUTO_END_REASON, closeStaleWorkdays, dayKey } from '../src/services/dayRollover';
 
 const PASSWORD = 'TestPass123!';
 
@@ -4345,6 +4346,638 @@ describe('changing your own password', () => {
       .post('/api/my/password')
       .send({ currentPassword: PASSWORD, newPassword: 'Whatever123!' });
     expect(res.status).toBe(401);
+  });
+});
+
+describe('what a dashboard offers each person', () => {
+  it('drops the follow-up tile for someone whose job has no leads in it', async () => {
+    // A developer: no leads, no follow-ups, ever.
+    const tech = await techEmployee.get('/api/dashboard');
+    expect(tech.status).toBe(200);
+    expect(tech.body.kind).toBe('employee');
+    // Null, not zero — a card reading zero, linking to a sales page they
+    // never open, is a card about somebody else's job.
+    expect(tech.body.attention.overdueFollowUps).toBeNull();
+    // The rest of the tiles are still theirs.
+    expect(typeof tech.body.attention.overdueTasks).toBe('number');
+    expect(typeof tech.body.attention.openBugs).toBe('number');
+    // And a pipeline they have no part in stays empty.
+    expect(tech.body.pipeline).toEqual([]);
+
+    // A salesperson with a follow-up gets the tile, even at zero overdue.
+    const lead = await salesEmployee.post('/api/leads').send({
+      name: 'Tile Check',
+      phone: '9871200401',
+    });
+    expect(lead.status).toBe(201);
+    const followUp = await salesEmployee
+      .post(`/api/leads/${lead.body.item.id}/follow-ups`)
+      .send({
+        type: 'CALL',
+        // Tomorrow: pending, but nothing to be behind on yet.
+        scheduledAt: new Date(Date.now() + 86400000).toISOString(),
+        note: 'Call back.',
+      });
+    expect(followUp.status).toBe(201);
+
+    const sales = await salesEmployee.get('/api/dashboard');
+    expect(sales.body.attention.overdueFollowUps).toBe(0);
+
+    await prisma.lead.delete({ where: { id: lead.body.item.id } });
+  });
+});
+
+describe('correcting a project document', () => {
+  it('renames the heading without disturbing the file or who filed it', async () => {
+    const project = await techManager.post('/api/projects').send({
+      name: 'Document Fixes',
+      totalHours: 5,
+      milestones: [],
+      documents: [
+        { name: 'scan_002.pdf', label: 'doc', url: 'data:application/pdf;base64,JVBERi0xLjQK', size: 900 },
+      ],
+    });
+    expect(project.status).toBe(201);
+    const projectId = project.body.item.id;
+    const doc = project.body.item.documents[0];
+
+    const renamed = await techManager
+      .patch(`/api/projects/${projectId}/documents/${doc.id}`)
+      .send({ label: 'Signed SOW' });
+    expect(renamed.status).toBe(200);
+    const after = renamed.body.item.documents[0];
+    expect(after.label).toBe('Signed SOW');
+    // Same document, not a replacement: the id, the bytes, the size and the
+    // person who filed it all survive. Delete-and-reupload loses all four.
+    expect(after.id).toBe(doc.id);
+    expect(after.url).toBe(doc.url);
+    expect(after.size).toBe(900);
+    expect(after.uploadedBy.id).toBe(doc.uploadedBy.id);
+    expect(after.createdAt).toBe(doc.createdAt);
+
+    // The bytes can be replaced when the wrong version went up.
+    const replaced = await techManager
+      .patch(`/api/projects/${projectId}/documents/${doc.id}`)
+      .send({ url: 'data:application/pdf;base64,SGVsbG8K', size: 12 });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.item.documents[0].size).toBe(12);
+    expect(replaced.body.item.documents[0].label).toBe('Signed SOW');
+
+    // A size with no file behind it means nothing.
+    expect(
+      (await techManager
+        .patch(`/api/projects/${projectId}/documents/${doc.id}`)
+        .send({ size: 5 })).status,
+    ).toBe(422);
+    // And an empty patch is not a change.
+    expect(
+      (await techManager.patch(`/api/projects/${projectId}/documents/${doc.id}`).send({}))
+        .status,
+    ).toBe(422);
+    // A one-character heading is no better than none.
+    expect(
+      (await techManager
+        .patch(`/api/projects/${projectId}/documents/${doc.id}`)
+        .send({ label: 'x' })).status,
+    ).toBe(422);
+
+    // Another department's manager cannot reach it, and an employee cannot at
+    // all — the same door the rest of the project API uses.
+    expect(
+      (await salesManager
+        .patch(`/api/projects/${projectId}/documents/${doc.id}`)
+        .send({ label: 'Mine now' })).status,
+    ).toBe(403);
+    expect(
+      (await techEmployee
+        .patch(`/api/projects/${projectId}/documents/${doc.id}`)
+        .send({ label: 'Mine now' })).status,
+    ).toBe(403);
+
+    // A document id from another project reads as missing.
+    const other = await techManager.post('/api/projects').send({
+      name: 'Other Papers',
+      totalHours: 5,
+      milestones: [],
+    });
+    expect(
+      (await techManager
+        .patch(`/api/projects/${other.body.item.id}/documents/${doc.id}`)
+        .send({ label: 'Wrong project' })).status,
+    ).toBe(404);
+
+    await prisma.project.delete({ where: { id: projectId } });
+    await prisma.project.delete({ where: { id: other.body.item.id } });
+  });
+});
+
+describe('how far along a milestone is', () => {
+  it('counts the hours booked on its own tasks, and nothing else', async () => {
+    const project = await techManager.post('/api/projects').send({
+      name: 'Milestone Progress',
+      totalHours: 40,
+      milestones: [
+        { name: 'One', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] },
+        { name: 'Two', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] },
+      ],
+    });
+    expect(project.status).toBe(201);
+    const projectId = project.body.item.id;
+    const [first, second] = project.body.item.milestones;
+    // Nothing booked yet is zero, on every milestone.
+    expect(first.usedHours).toBe(0);
+    expect(second.usedHours).toBe(0);
+
+    const task = await techManager.post('/api/tasks').send({
+      title: 'Work on milestone one',
+      projectId,
+      milestoneId: first.id,
+      assigneeId: ids.techEmployee,
+    });
+    expect(task.status).toBe(201);
+
+    await prisma.workday.deleteMany({ where: { userId: ids.techEmployee } });
+    await techEmployee.post('/api/workday/start');
+    const ended = await techEmployee.post('/api/workday/end').send({
+      allocations: [
+        { taskId: task.body.item.id, hours: 2.5, description: 'built it' },
+        // Booked on the project itself, not on any task: it belongs to no
+        // milestone and must not land on one.
+        { projectId, hours: 1.5, description: 'planning call' },
+      ],
+    });
+    expect(ended.status).toBe(200);
+
+    const after = await techManager.get(`/api/projects/${projectId}`);
+    const [oneAfter, twoAfter] = after.body.item.milestones;
+    expect(oneAfter.usedHours).toBe(2.5);
+    // The other milestone is untouched…
+    expect(twoAfter.usedHours).toBe(0);
+    // …and the project counts both bookings, so the milestones can add up to
+    // less than the project. That gap is real, not a rounding error.
+    expect(after.body.item.usedHours).toBe(4);
+
+    await prisma.project.delete({ where: { id: projectId } });
+  });
+});
+
+describe('documents attached while creating a project', () => {
+  it('saves them with the project, headings and all', async () => {
+    const created = await techManager.post('/api/projects').send({
+      name: 'Filed With Papers',
+      totalHours: 10,
+      milestones: [],
+      documents: [
+        {
+          name: 'sow.pdf',
+          label: 'Signed SOW',
+          url: 'data:application/pdf;base64,JVBERi0xLjQK',
+          size: 2048,
+        },
+        {
+          name: 'scan_002.pdf',
+          label: 'Requirement doc',
+          url: 'data:application/pdf;base64,JVBERi0xLjQK',
+        },
+      ],
+    });
+    expect(created.status).toBe(201);
+    const docs = created.body.item.documents;
+    expect(docs).toHaveLength(2);
+    // A document filed here is a document like any other: heading, bytes and
+    // an uploader, the same as one added from the Documents tab later.
+    const sow = docs.find((d: { name: string }) => d.name === 'sow.pdf');
+    expect(sow.label).toBe('Signed SOW');
+    expect(sow.url).toContain('base64,');
+    expect(sow.size).toBe(2048);
+    expect(sow.uploadedBy.name).toContain('Priya');
+    // Size is optional; missing means zero, not missing.
+    expect(docs.find((d: { name: string }) => d.name === 'scan_002.pdf').size).toBe(0);
+
+    // A heading is required here too — "scan_002.pdf" names nothing.
+    const unlabelled = await techManager.post('/api/projects').send({
+      name: 'No Heading',
+      totalHours: 5,
+      milestones: [],
+      documents: [{ name: 'x.pdf', url: 'data:application/pdf;base64,JVBERi0xLjQK' }],
+    });
+    expect(unlabelled.status).toBe(422);
+
+    // And something that is not a file does not become one.
+    const notAFile = await techManager.post('/api/projects').send({
+      name: 'Not A File',
+      totalHours: 5,
+      milestones: [],
+      documents: [{ name: 'x.pdf', label: 'Nope', url: 'https://example.com/x.pdf' }],
+    });
+    expect(notAFile.status).toBe(422);
+
+    // The batch is capped — the whole form travels in one request.
+    const tooMany = await techManager.post('/api/projects').send({
+      name: 'Too Many',
+      totalHours: 5,
+      milestones: [],
+      documents: Array.from({ length: 6 }, (_, i) => ({
+        name: `f${i}.pdf`,
+        label: `File ${i}`,
+        url: 'data:application/pdf;base64,JVBERi0xLjQK',
+      })),
+    });
+    expect(tooMany.status).toBe(422);
+
+    await prisma.project.delete({ where: { id: created.body.item.id } });
+  });
+});
+
+describe('which department a task belongs to', () => {
+  it('follows its project, and is not asked for', async () => {
+    const project = await techManager.post('/api/projects').send({
+      name: 'Task Department Source',
+      totalHours: 10,
+      milestones: [{ name: 'Build', hours: 10, team: [{ userId: ids.techEmployee, hours: 10 }] }],
+    });
+    expect(project.status).toBe(201);
+    const milestoneId = project.body.item.milestones[0].id;
+
+    const created = await ceo.post('/api/tasks').send({
+      title: 'Department from the project',
+      projectId: project.body.item.id,
+      milestoneId,
+      assigneeId: ids.techEmployee,
+      // Sent by an old client, and ignored rather than obeyed — the project
+      // already answers this.
+      departmentId: ids.sales,
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.item.departmentName).toBe('Technology');
+
+    // The CEO no longer has to name one at all.
+    const withoutIt = await ceo.post('/api/tasks').send({
+      title: 'No department named',
+      projectId: project.body.item.id,
+      milestoneId,
+    });
+    expect(withoutIt.status).toBe(201);
+    expect(withoutIt.body.item.departmentName).toBe('Technology');
+
+    // A manager still cannot file work on another department's project.
+    const foreign = await salesManager.post('/api/tasks').send({
+      title: 'Not mine to file',
+      projectId: project.body.item.id,
+      milestoneId,
+    });
+    expect(foreign.status).toBe(403);
+
+    await prisma.task.delete({ where: { id: created.body.item.id } });
+    await prisma.task.delete({ where: { id: withoutIt.body.item.id } });
+    await prisma.project.delete({ where: { id: project.body.item.id } });
+  });
+});
+
+describe('where a task lives', () => {
+  it('cannot be moved to another project or milestone once filed', async () => {
+    const project = await techManager.post('/api/projects').send({
+      name: 'Placement Fixed',
+      totalHours: 40,
+      milestones: [
+        { name: 'One', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] },
+        { name: 'Two', hours: 20, team: [{ userId: ids.techEmployee, hours: 20 }] },
+      ],
+    });
+    expect(project.status).toBe(201);
+    const [first, second] = project.body.item.milestones;
+
+    const task = await techManager.post('/api/tasks').send({
+      title: 'Stays put',
+      projectId: project.body.item.id,
+      milestoneId: first.id,
+      assigneeId: ids.techEmployee,
+      allocatedHours: 5,
+    });
+    expect(task.status).toBe(201);
+    const taskId = task.body.item.id;
+
+    // Another milestone of the same project is still a move: the five hours
+    // were budgeted against the first one.
+    const moved = await techManager
+      .patch(`/api/tasks/${taskId}`)
+      .send({ milestoneId: second.id });
+    expect(moved.status).toBe(422);
+    expect(moved.body.error.message).toContain('another milestone');
+
+    const elsewhere = await techManager.post('/api/projects').send({
+      name: 'Somewhere Else',
+      totalHours: 10,
+      milestones: [],
+    });
+    const crossProject = await techManager
+      .patch(`/api/tasks/${taskId}`)
+      .send({ projectId: elsewhere.body.item.id });
+    expect(crossProject.status).toBe(422);
+    expect(crossProject.body.error.message).toContain('another project');
+
+    // Sending the same values back is not a move — a form that posts every
+    // field must keep working.
+    const resent = await techManager.patch(`/api/tasks/${taskId}`).send({
+      title: 'Stays put, renamed',
+      projectId: project.body.item.id,
+      milestoneId: first.id,
+    });
+    expect(resent.status).toBe(200);
+    expect(resent.body.item.title).toBe('Stays put, renamed');
+    expect(resent.body.item.milestoneId).toBe(first.id);
+
+    // The lead's door is the same door.
+    const byLead = await techTeamLead
+      .patch(`/api/my/team/tasks/${taskId}`)
+      .send({ milestoneId: second.id });
+    expect(byLead.status).toBe(422);
+
+    // And the task never actually moved.
+    const after = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(after.milestoneId).toBe(first.id);
+    expect(after.projectId).toBe(project.body.item.id);
+
+    await prisma.task.delete({ where: { id: taskId } });
+    await prisma.project.delete({ where: { id: project.body.item.id } });
+    await prisma.project.delete({ where: { id: elsewhere.body.item.id } });
+  });
+});
+
+describe('importing a spreadsheet of leads', () => {
+  it('takes the good rows, names the ones it will not, and writes nothing on a dry run', async () => {
+    const rows = [
+      { name: 'Import One', phone: '9871200501', company: 'Alpha', source: 'Website' },
+      // Same number twice in one file — a bought list usually has these.
+      { name: 'Import Two', phone: '9871200502' },
+      { name: 'Import Two Again', phone: '98712 00502' },
+      { name: 'Bad Source', phone: '9871200503', source: 'Carrier Pigeon' },
+      { name: 'Bad Email', phone: '9871200504', email: 'not-an-address' },
+      { name: 'No Such Owner', phone: '9871200505', owner: 'Nobody At All' },
+    ];
+
+    const dry = await salesManager.post('/api/leads/import').send({ rows, dryRun: true });
+    expect(dry.status).toBe(200);
+    expect(dry.body.dryRun).toBe(true);
+    expect(dry.body.imported).toBe(0);
+    expect(dry.body.ready).toBe(2);
+    const reasons = Object.fromEntries(
+      dry.body.errors.map((e: { name: string; reason: string }) => [e.name, e.reason]),
+    );
+    expect(reasons['Import Two Again']).toContain('Same mobile number as row 2');
+    expect(reasons['Bad Source']).toContain('Unknown source');
+    expect(reasons['Bad Email']).toContain('not an email address');
+    expect(reasons['No Such Owner']).toContain('No one called');
+
+    // A dry run really is dry.
+    const afterDry = await salesManager.get('/api/leads?page=1&pageSize=100&search=Import One');
+    expect(afterDry.body.items).toHaveLength(0);
+
+    const done = await salesManager.post('/api/leads/import').send({ rows });
+    expect(done.status).toBe(201);
+    expect(done.body.imported).toBe(2);
+    expect(done.body.errors).toHaveLength(4);
+
+    const listed = await salesManager.get('/api/leads?page=1&pageSize=100');
+    const one = listed.body.items.find((l: { name: string }) => l.name === 'Import One');
+    expect(one).toBeDefined();
+    // Every imported lead is a lead like any other: coded, in sales, owned.
+    expect(one.code).toMatch(/^LD-\d+$/);
+    expect(one.source).toBe('WEBSITE');
+    expect(one.stage).toBe('NEW');
+    expect(one.assignee.id).toBe(ids.salesManager);
+    expect(one.departmentName).toBe('Sales');
+
+    // The same file again adds nothing — the numbers are in the pipeline now.
+    const again = await salesManager.post('/api/leads/import').send({ rows });
+    expect(again.body.imported).toBe(0);
+    expect(again.body.errors.length).toBe(rows.length);
+    expect(again.body.errors[0].reason).toContain('Already in the pipeline');
+
+    for (const l of listed.body.items.filter((x: { name: string }) =>
+      x.name.startsWith('Import '),
+    )) {
+      await prisma.lead.delete({ where: { id: l.id } });
+    }
+  });
+
+  it('reads the labels a spreadsheet actually carries, and hands rows to their owner', async () => {
+    const res = await salesManager.post('/api/leads/import').send({
+      rows: [
+        {
+          name: 'Label Case',
+          phone: '9871200511',
+          // Lower case, and a space where the key has an underscore.
+          source: 'cold call',
+          stage: 'contacted',
+          owner: 'sales.employee@test.com',
+          requirements: 'Needs a delivery app.',
+          value: 250000,
+        },
+      ],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.imported).toBe(1);
+
+    const listed = await salesManager.get('/api/leads?page=1&pageSize=100&search=Label Case');
+    const lead = listed.body.items[0];
+    expect(lead.source).toBe('COLD_CALL');
+    expect(lead.stage).toBe('CONTACTED');
+    expect(lead.assignee.id).toBe(ids.salesEmployee);
+    expect(lead.value).toBe(250000);
+
+    await prisma.lead.delete({ where: { id: lead.id } });
+  });
+
+  it('is a supervisor tool, and refuses a batch nobody could check by hand', async () => {
+    // Bulk work on other people's pipelines — not a salesperson's button.
+    expect(
+      (await salesEmployee.post('/api/leads/import').send({
+        rows: [{ name: 'Sneaky', phone: '9871200521' }],
+      })).status,
+    ).toBe(403);
+
+    const huge = Array.from({ length: 501 }, (_, i) => ({
+      name: `Bulk ${i}`,
+      phone: `98700${String(i).padStart(5, '0')}`,
+    }));
+    expect((await salesManager.post('/api/leads/import').send({ rows: huge })).status).toBe(422);
+    expect((await salesManager.post('/api/leads/import').send({ rows: [] })).status).toBe(422);
+  });
+});
+
+describe("the day's sales report", () => {
+  it('gathers the day the caller asks for, scoped to what they may see', async () => {
+    const today = dayKey(new Date());
+    const yesterday = dayKey(new Date(Date.now() - 86400000));
+
+    // Two leads with activity today, one owned by the team lead's member.
+    const mine = await salesTeamLead.post('/api/leads').send({
+      name: 'Report Lead One',
+      company: 'Northwind',
+      phone: '9871200301',
+      requirements: 'Needs a booking portal.',
+    });
+    expect(mine.status).toBe(201);
+    const theirs = await salesManager.post('/api/leads').send({
+      name: 'Report Lead Two',
+      phone: '9871200302',
+      assigneeId: ids.salesEmployee,
+    });
+    expect(theirs.status).toBe(201);
+
+    const logged = await salesTeamLead
+      .post(`/api/leads/${mine.body.item.id}/activities`)
+      .send({ type: 'CALL', note: 'Portfolio shared.' });
+    expect(logged.status).toBe(201);
+
+    const res = await salesTeamLead.get(`/api/leads/report?date=${today}`);
+    expect(res.status).toBe(200);
+    expect(res.body.date).toBe(today);
+    const one = res.body.items.find((i: { id: string }) => i.id === mine.body.item.id);
+    expect(one).toBeDefined();
+    // The day's own words come back with it.
+    expect(one.note).toBe('Portfolio shared.');
+    expect(one.requirement).toBe('Needs a booking portal.');
+    expect(one.owner.name).toContain('Vikram');
+    // A lead created today counts even with nothing logged against it yet —
+    // it is still work that happened.
+    expect(res.body.items.map((i: { id: string }) => i.id)).toContain(theirs.body.item.id);
+
+    // A day with nothing on it is empty, not everything.
+    const quiet = await salesTeamLead.get(`/api/leads/report?date=${yesterday}`);
+    expect(quiet.status).toBe(200);
+    expect(quiet.body.items.map((i: { id: string }) => i.id)).not.toContain(
+      mine.body.item.id,
+    );
+
+    // Another department's manager sees none of it.
+    const outsider = await techManager.get(`/api/leads/report?date=${today}`);
+    expect(outsider.status).toBe(200);
+    expect(outsider.body.items.map((i: { id: string }) => i.id)).not.toContain(
+      mine.body.item.id,
+    );
+
+    // A date that is not a date is refused rather than guessed at.
+    expect((await salesManager.get('/api/leads/report?date=today')).status).toBe(422);
+    expect((await salesManager.get('/api/leads/report')).status).toBe(422);
+
+    // It is a supervisor's view: an employee cannot ask for it at all.
+    expect((await salesEmployee.get(`/api/leads/report?date=${today}`)).status).toBe(403);
+
+    await prisma.lead.delete({ where: { id: mine.body.item.id } });
+    await prisma.lead.delete({ where: { id: theirs.body.item.id } });
+  });
+});
+
+describe('a workday nobody ended', () => {
+  it('is closed by the system at midnight, with the reason on the record', async () => {
+    // A throwaway person: closing a real one's day would move figures the
+    // delivery tests are built on.
+    const owner = await prisma.user.create({
+      data: {
+        name: 'Forgot To End',
+        email: 'forgot.end@test.com',
+        passwordHash: await bcrypt.hash(PASSWORD, 10),
+        role: 'EMPLOYEE',
+        departmentId: ids.technology,
+      },
+    });
+
+    // Yesterday, left running since 09:00.
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const startedAt = new Date(yesterday);
+    startedAt.setHours(9, 0, 0, 0);
+    const open = await prisma.workday.create({
+      data: {
+        userId: owner.id,
+        date: dayKey(yesterday),
+        status: 'WORKING',
+        startedAt,
+        lastStartedAt: startedAt,
+        workedSeconds: 0,
+      },
+    });
+
+    // A paused day from the same date: no segment is running, so its clock
+    // must not move — only its status.
+    const other = await prisma.user.create({
+      data: {
+        name: 'Paused And Left',
+        email: 'paused.left@test.com',
+        passwordHash: await bcrypt.hash(PASSWORD, 10),
+        role: 'EMPLOYEE',
+        departmentId: ids.technology,
+      },
+    });
+    const paused = await prisma.workday.create({
+      data: {
+        userId: other.id,
+        date: dayKey(yesterday),
+        status: 'PAUSED',
+        startedAt,
+        lastStartedAt: null,
+        workedSeconds: 3600,
+      },
+    });
+
+    const closed = await closeStaleWorkdays(now);
+    expect(closed).toBeGreaterThanOrEqual(2);
+
+    const after = await prisma.workday.findUniqueOrThrow({ where: { id: open.id } });
+    expect(after.status).toBe('ENDED');
+    expect(after.lastStartedAt).toBeNull();
+    expect(after.autoEndReason).toBe(AUTO_END_REASON);
+    expect(after.autoEndReason).toContain('Work ended by the system');
+    // Stopped at that day's own midnight — 09:00 to 24:00 is fifteen hours,
+    // not "however long until this ran".
+    expect(after.workedSeconds).toBe(15 * 3600);
+    expect(after.endedAt?.getTime()).toBe(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(),
+    );
+
+    const pausedAfter = await prisma.workday.findUniqueOrThrow({ where: { id: paused.id } });
+    expect(pausedAfter.status).toBe('ENDED');
+    expect(pausedAfter.workedSeconds).toBe(3600);
+
+    // The owner is told, by the system rather than by a person.
+    const ownerAgent = await login('employee', 'forgot.end@test.com');
+    const feed = await ownerAgent.get('/api/notifications');
+    const told = feed.body.items.find(
+      (i: { kind: string }) => i.kind === 'WORKDAY_AUTO_ENDED',
+    );
+    expect(told).toBeDefined();
+    expect(told.actorName).toBeNull();
+
+    // And it reads back as an ended day carrying its reason.
+    const history = await ownerAgent.get('/api/workday/mine?page=1&pageSize=50');
+    const day = history.body.items.find(
+      (d: { date: string }) => d.date === dayKey(yesterday),
+    );
+    expect(day.status).toBe('ENDED');
+    expect(day.autoEndReason).toBe(AUTO_END_REASON);
+    // Nothing was booked against those hours — the gap is left visible.
+    expect(day.logs).toEqual([]);
+
+    // Today's open day is left alone, and a second sweep finds nothing.
+    await prisma.workday.create({
+      data: {
+        userId: owner.id,
+        date: dayKey(now),
+        status: 'WORKING',
+        startedAt: new Date(),
+        lastStartedAt: new Date(),
+      },
+    });
+    expect(await closeStaleWorkdays(now)).toBe(0);
+    const today = await prisma.workday.findUniqueOrThrow({
+      where: { userId_date: { userId: owner.id, date: dayKey(now) } },
+    });
+    expect(today.status).toBe('WORKING');
+
+    await prisma.user.delete({ where: { id: owner.id } });
+    await prisma.user.delete({ where: { id: other.id } });
   });
 });
 

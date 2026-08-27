@@ -244,6 +244,21 @@ export function ProjectsPage({ showDepartment = true }: { showDepartment?: boole
               const totalAll = p.totalHours + crApprovedHours(p);
               const pct = totalAll > 0 ? Math.round((p.usedHours / totalAll) * 100) : 0;
               const over = pct > 100;
+              /**
+               * The milestone the project is actually on: the first that is
+               * not finished, or the last one when they all are. The same
+               * choice `currentMilestone` makes on the server — taken from the
+               * list here so its position and hours come with it.
+               */
+              const msIndex = p.milestones.findIndex((m) => m.status !== 'COMPLETED');
+              const ms =
+                msIndex >= 0
+                  ? p.milestones[msIndex]
+                  : (p.milestones[p.milestones.length - 1] ?? null);
+              const msPosition = msIndex >= 0 ? msIndex + 1 : p.milestones.length;
+              const msPct =
+                ms && ms.hours > 0 ? Math.round((ms.usedHours / ms.hours) * 100) : 0;
+              const msOver = msPct > 100;
               const overdueDays = daysOverdue(p);
               const shown = p.members.slice(0, 3);
               const extra = p.members.length - shown.length;
@@ -290,8 +305,39 @@ export function ProjectsPage({ showDepartment = true }: { showDepartment?: boole
                       <span style={{ width: `${Math.min(100, pct)}%` }} />
                     </div>
                   </div>
-                  <div style={{ fontSize: 13, color: p.status === 'AT_RISK' ? 'var(--bad)' : 'inherit' }}>
-                    {p.currentMilestone ?? <span className="muted">—</span>}
+                  <div style={{ paddingRight: 12, fontSize: 13 }}>
+                    {ms ? (
+                      <>
+                        <div
+                          className="cell-main"
+                          style={{
+                            fontSize: 13,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            color: p.status === 'AT_RISK' ? 'var(--bad)' : undefined,
+                          }}
+                          title={ms.name}
+                        >
+                          {ms.name}
+                        </div>
+                        {/* Which one of how many — "M1-45" alone does not say
+                            whether the project has barely started or is on its
+                            last stretch. */}
+                        <div className={`progress-meta${msOver ? ' over' : ''}`}>
+                          <span>
+                            {msPosition} of {p.milestones.length} ·{' '}
+                            {formatHours(ms.usedHours)}h / {formatHours(ms.hours)}h
+                          </span>
+                          <span className="pct">{msPct}%</span>
+                        </div>
+                        <div className={`progress${msOver ? ' over' : ''}`}>
+                          <span style={{ width: `${Math.min(100, msPct)}%` }} />
+                        </div>
+                      </>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
                   </div>
                   <div>
                     {overdueDays > 0 ? (

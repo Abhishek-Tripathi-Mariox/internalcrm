@@ -25,7 +25,15 @@ function fmtTime(iso: string): string {
  * working, paused, done or not started today, with live worked time.
  * Refreshes every 60s.
  */
-const PAGE_SIZE = 5;
+/**
+ * Ten a page, read as two columns of five.
+ *
+ * Twice the people in the same height as the single five-row table: the card
+ * is on a dashboard, and a page that answers "who is in today" without
+ * scrolling is worth more than one that shows five names very comfortably.
+ */
+const PAGE_SIZE = 10;
+const HALF = PAGE_SIZE / 2;
 
 type StatusFilter = 'WORKING' | 'PAUSED' | 'ENDED' | 'NOT_STARTED';
 
@@ -76,7 +84,7 @@ export function TeamWorkdayCard() {
   const counts = data.counts;
 
   return (
-    <div className="card" style={{ marginBottom: 20 }}>
+    <div className="card">
       <div className="row spread" style={{ marginBottom: 12 }}>
         <div className="card-title" style={{ marginBottom: 0 }}>
           <span className="row" style={{ gap: 8 }}>
@@ -123,80 +131,96 @@ export function TeamWorkdayCard() {
         </p>
       ) : (
         <>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Member</th>
-                <th>Department</th>
-                <th>Status</th>
-                <th>Started</th>
-                <th>Worked</th>
-                <th style={{ width: 140 }}>Target</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map(({ user: u, workday: w }) => {
-                const worked = w?.workedSeconds ?? 0;
-                const pct = w
-                  ? Math.min(100, Math.round((worked / 3600 / w.targetHours) * 100))
-                  : 0;
-                return (
-                  <tr key={u.id}>
-                    <td>
-                      <div className="cell-person">
-                        <Avatar name={u.name} size={30} />
-                        <div style={{ minWidth: 0 }}>
-                          <div className="cell-main">{u.name}</div>
-                          {u.title && <div className="cell-sub">{u.title}</div>}
-                        </div>
-                      </div>
-                    </td>
-                    <td>{u.departmentName ?? <span className="muted">—</span>}</td>
-                    <td>
-                      {w ? (
-                        <span
-                          className={`status-chip ${
-                            w.status === 'WORKING'
-                              ? 'status-good'
-                              : w.status === 'PAUSED'
-                                ? 'status-warn'
-                                : 'status-neutral'
-                          }`}
-                        >
-                          {w.status === 'WORKING'
-                            ? 'Working'
-                            : w.status === 'PAUSED'
-                              ? 'Paused'
-                              : 'Ended'}
-                        </span>
-                      ) : (
-                        <span className="muted" style={{ fontSize: 12.5 }}>
-                          Not started
-                        </span>
-                      )}
-                    </td>
-                    <td>{w ? fmtTime(w.startedAt) : <span className="muted">—</span>}</td>
-                    <td style={MONO}>{w ? fmtWorked(worked) : <span className="muted">—</span>}</td>
-                    <td>
-                      {w ? (
-                        <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-                          <div className="progress" style={{ flex: 1 }}>
-                            <span style={{ width: `${pct}%` }} />
-                          </div>
-                          <span className="muted" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
-                            {pct}%
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="muted">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        {/* Split in two rather than one long list. The halves are two views
+            of the same page, so paging still moves ten people at a time. */}
+        <div className="workday-split">
+          {[items.slice(0, HALF), items.slice(HALF)].map((half, column) =>
+            half.length === 0 ? null : (
+              <div className="table-wrap" key={column}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Member</th>
+                      <th>Status</th>
+                      <th>Started</th>
+                      <th>Worked</th>
+                      <th style={{ width: 110 }}>Target</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {half.map(({ user: u, workday: w }) => {
+                      const worked = w?.workedSeconds ?? 0;
+                      const pct = w
+                        ? Math.min(100, Math.round((worked / 3600 / w.targetHours) * 100))
+                        : 0;
+                      return (
+                        <tr key={u.id}>
+                          <td>
+                            <div className="cell-person">
+                              <Avatar name={u.name} size={30} />
+                              <div style={{ minWidth: 0 }}>
+                                <div className="cell-main">{u.name}</div>
+                                {/* Department joins the title line: two tables
+                                    side by side have half the width each, and
+                                    a column of one word is the one to fold. */}
+                                <div className="cell-sub">
+                                  {[u.title, u.departmentName].filter(Boolean).join(' · ') || '—'}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            {w ? (
+                              <span
+                                className={`status-chip ${
+                                  w.status === 'WORKING'
+                                    ? 'status-good'
+                                    : w.status === 'PAUSED'
+                                      ? 'status-warn'
+                                      : 'status-neutral'
+                                }`}
+                              >
+                                {w.status === 'WORKING'
+                                  ? 'Working'
+                                  : w.status === 'PAUSED'
+                                    ? 'Paused'
+                                    : 'Ended'}
+                              </span>
+                            ) : (
+                              <span className="muted" style={{ fontSize: 12.5 }}>
+                                Not started
+                              </span>
+                            )}
+                          </td>
+                          <td>{w ? fmtTime(w.startedAt) : <span className="muted">—</span>}</td>
+                          <td style={MONO}>
+                            {w ? fmtWorked(worked) : <span className="muted">—</span>}
+                          </td>
+                          <td>
+                            {w ? (
+                              <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+                                <div className="progress" style={{ flex: 1 }}>
+                                  <span style={{ width: `${pct}%` }} />
+                                </div>
+                                <span
+                                  className="muted"
+                                  style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}
+                                >
+                                  {pct}%
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ),
+          )}
         </div>
         <Pagination
           page={data.page}

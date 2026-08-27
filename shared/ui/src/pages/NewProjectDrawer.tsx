@@ -27,6 +27,29 @@ interface MilestoneRow {
   team: TeamRow[];
 }
 
+/** Files that will be attached the moment the project exists. */
+interface DocRow {
+  key: number;
+  name: string;
+  /** What the file is — "Signed SOW". A filename usually does not say. */
+  label: string;
+  url: string;
+  size: number;
+}
+
+/** Ten megabytes, the same ceiling the documents tab enforces. */
+const MAX_DOC_BYTES = 10 * 1024 * 1024;
+
+/** At most five: the whole form travels in one request body. */
+const MAX_DOCS = 5;
+
+const fmtBytes = (n: number) =>
+  n >= 1024 * 1024
+    ? `${(n / (1024 * 1024)).toFixed(1)} MB`
+    : n >= 1024
+      ? `${Math.round(n / 1024)} KB`
+      : `${n} B`;
+
 const int = (v: string) => {
   const n = parseInt(v, 10);
   return Number.isFinite(n) && n > 0 ? n : 0;
@@ -80,6 +103,9 @@ export function NewProjectDrawer({
     deadline: '',
   });
   const [milestones, setMilestones] = useState<MilestoneRow[]>([]);
+  const [docs, setDocs] = useState<DocRow[]>([]);
+  const [docError, setDocError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -98,6 +124,9 @@ export function NewProjectDrawer({
     });
     // Every project starts with one milestone block ready to fill in.
     setMilestones([{ key: nextKey.current++, name: '', hours: '', team: [] }]);
+    setDocs([]);
+    setDocError(null);
+    if (fileRef.current) fileRef.current.value = '';
     if (lead) {
       // A starting point, not a decision: every field stays editable.
       setForm((f) => ({
@@ -210,13 +239,47 @@ export function NewProjectDrawer({
     );
   };
 
+  const addDoc = async (file: File | undefined) => {
+    if (!file) return;
+    setDocError(null);
+    if (docs.length >= MAX_DOCS) {
+      setDocError(`Up to ${MAX_DOCS} files here — the rest can be added once the project exists.`);
+      return;
+    }
+    if (file.size > MAX_DOC_BYTES) {
+      setDocError(`"${file.name}" is over 10 MB.`);
+      return;
+    }
+    try {
+      const url = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(new Error('unreadable'));
+        reader.readAsDataURL(file);
+      });
+      setDocs((rows) => [
+        ...rows,
+        { key: nextKey.current++, name: file.name, label: '', url, size: file.size },
+      ]);
+    } catch {
+      setDocError(`Could not read "${file.name}".`);
+    } finally {
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  // Every attached file needs its heading before the project can be saved —
+  // the same rule the documents tab applies one upload at a time.
+  const docsLabelled = docs.every((d) => d.label.trim().length >= 2);
+
   const canSubmit =
     !saving &&
     form.name.trim().length >= 2 &&
     totalHours > 0 &&
     !!delivery &&
     !overAllocated &&
-    !anyMilestoneOver;
+    !anyMilestoneOver &&
+    docsLabelled;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -247,6 +310,14 @@ export function NewProjectDrawer({
               .filter((t) => t.userId && int(t.hours) > 0)
               .map((t) => ({ userId: t.userId, hours: int(t.hours) })),
           })),
+        documents: docs.length
+          ? docs.map((d) => ({
+              name: d.name,
+              label: d.label.trim(),
+              url: d.url,
+              size: d.size,
+            }))
+          : undefined,
       };
       const res = await api.post<{ item: ProjectDto }>('/projects', payload);
       toast('success', `Project ${res.item.code ?? res.item.name} created.`);
@@ -639,6 +710,80 @@ export function NewProjectDrawer({
             <Icon name="warning" size={14} />
             Hours limit exceeded — milestones allocate {allocated}h but the project estimate is{' '}
             {totalHours}h. Reduce milestone hours or increase the estimate.
+          </div>
+        )}
+
+        <div className="divider" />
+
+        <h3 className="drawer-section-title">
+          <Icon name="file" size={17} /> Documents
+        </h3>
+        <p className="cell-sub" style={{ margin: '0 0 10px' }}>
+          The contract, the signed SOW, the scope document — whatever arrives with
+          the project. More can be added later from the project's Documents tab.
+        </p>
+
+        {docError && (
+          <div className="form-error" role="alert">
+            {docError}
+          </div>
+        )}
+
+        {docs.map((d) => (
+          <div key={d.key} className="list-row">
+            <Icon name="file" size={16} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              {/* The heading is asked for here, not after the fact: a file
+                  called "scan_002.pdf" names nothing, and nobody goes back to
+                  label it once the project is open. */}
+              <input
+                className="input"
+                required
+                minLength={2}
+                maxLength={80}
+                placeholder="What is this? e.g. Signed SOW"
+                value={d.label}
+                onChange={(e) =>
+                  setDocs((rows) =>
+                    rows.map((r) => (r.key === d.key ? { ...r, label: e.target.value } : r)),
+                  )
+                }
+              />
+              <span className="hint">
+                {d.name} · {fmtBytes(d.size)}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Remove ${d.name}`}
+              title="Remove"
+              onClick={() => setDocs((rows) => rows.filter((r) => r.key !== d.key))}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          </div>
+        ))}
+
+        {docs.length < MAX_DOCS && (
+          <button
+            type="button"
+            className="add-dashed"
+            onClick={() => fileRef.current?.click()}
+          >
+            <Icon name="plus" size={16} /> Attach a document
+          </button>
+        )}
+        <input
+          ref={fileRef}
+          type="file"
+          style={{ display: 'none' }}
+          onChange={(e) => void addDoc(e.target.files?.[0])}
+        />
+        {docs.length > 0 && !docsLabelled && (
+          <div className="limit-msg" role="alert">
+            <Icon name="warning" size={14} />
+            Give every file a heading before saving.
           </div>
         )}
       </form>

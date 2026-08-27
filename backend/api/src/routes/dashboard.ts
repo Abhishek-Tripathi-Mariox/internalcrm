@@ -233,8 +233,13 @@ async function attentionCounts(scope: Scope): Promise<AttentionCountsDto> {
       ? { lead: { departmentId: scope.departmentId } }
       : {};
 
-  const [overdueFollowUps, overdueTasks, unassignedTasks, staleTasks, openBugs] =
+  const [anyFollowUps, overdueFollowUps, overdueTasks, unassignedTasks, staleTasks, openBugs] =
     await Promise.all([
+      // Whether chasing leads is this person's job at all — not whether any
+      // are overdue right now. A developer with no leads should not be shown
+      // a follow-up card reading zero that links to a page they never use;
+      // a salesperson who is on top of theirs should still see the zero.
+      prisma.followUp.count({ where: followUpWhere, take: 1 }),
       prisma.followUp.count({
         where: { AND: [followUpWhere, { status: 'PENDING', scheduledAt: { lt: now } }] },
       }),
@@ -257,7 +262,15 @@ async function attentionCounts(scope: Scope): Promise<AttentionCountsDto> {
       }),
       prisma.task.count({ where: { AND: [taskWhere, { status: 'BUG' }] } }),
     ]);
-  return { overdueFollowUps, overdueTasks, unassignedTasks, staleTasks, openBugs };
+  return {
+    // Null, not zero: "no follow-up work here" and "none overdue" are
+    // different answers, and only one of them is worth a card.
+    overdueFollowUps: anyFollowUps > 0 ? overdueFollowUps : null,
+    overdueTasks,
+    unassignedTasks,
+    staleTasks,
+    openBugs,
+  };
 }
 
 /**

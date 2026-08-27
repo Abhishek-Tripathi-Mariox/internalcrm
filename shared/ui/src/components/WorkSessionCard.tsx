@@ -414,7 +414,12 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
             )}
             {status === "ENDED" && (
               <span className="muted" style={{ fontSize: 13.5 }}>
-                Workday ended. See you tomorrow! 👋
+                {/* A day nobody ended says so plainly. Left as the cheerful
+                    sign-off, it would hide the fact that the hours below were
+                    stopped by the clock rather than by the person. */}
+                {workday?.autoEndReason
+                  ? workday.autoEndReason
+                  : "Workday ended. See you tomorrow! 👋"}
               </span>
             )}
           </div>

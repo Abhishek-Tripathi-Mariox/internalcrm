@@ -290,6 +290,14 @@ model Workday {
   // Free-text note filed with the end-of-day report — the "anything else"
   // that does not fit an hours row.
   summary       String?
+  /**
+   * Why the system closed this day, when nobody did.
+   *
+   * One field rather than a flag plus a reason: a day closed by its owner has
+   * nothing to explain, and a flag and a reason kept apart are two things that
+   * can disagree about the same day.
+   */
+  autoEndReason String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

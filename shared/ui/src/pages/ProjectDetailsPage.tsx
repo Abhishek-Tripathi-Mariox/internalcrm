@@ -239,6 +239,9 @@ export function ProjectDetailsPage() {
   // upload is not sent until somebody says what the document is.
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [docLabel, setDocLabel] = useState('');
+  /** The document whose heading is being corrected, and the new wording. */
+  const [renamingDoc, setRenamingDoc] = useState<ProjectDocumentDto | null>(null);
+  const [renameLabel, setRenameLabel] = useState('');
   // The preview only needs a name, a url and a size; typing it as a whole
   // document forced callers to fabricate the rest.
   const [previewDoc, setPreviewDoc] = useState<{
@@ -320,6 +323,32 @@ export function ProjectDetailsPage() {
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  /**
+   * Fixes a heading without touching the file.
+   *
+   * The alternative was delete-and-upload, which loses who filed it and when —
+   * for what is usually a typo.
+   */
+  const renameDocument = async () => {
+    if (!project || !renamingDoc) return;
+    const label = renameLabel.trim();
+    if (label.length < 2) return;
+    setUploading(true);
+    try {
+      const res = await api.patch<{ item: ProjectDto }>(
+        `/projects/${project.id}/documents/${renamingDoc.id}`,
+        { label },
+      );
+      setProject(res.item);
+      setRenamingDoc(null);
+      toast('success', 'Heading updated.');
+    } catch (err) {
+      toast('error', err instanceof ApiError ? err.message : 'Could not rename that.');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -1439,6 +1468,18 @@ export function ProjectDetailsPage() {
                           <button
                             type="button"
                             className="icon-btn"
+                            title="Rename heading"
+                            aria-label={`Rename ${d.name}`}
+                            onClick={() => {
+                              setRenamingDoc(d);
+                              setRenameLabel(d.label ?? '');
+                            }}
+                          >
+                            <Icon name="edit" size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
                             title="Delete"
                             aria-label={`Delete ${d.name}`}
                             onClick={() => setDeletingDoc(d)}
@@ -1796,6 +1837,45 @@ export function ProjectDetailsPage() {
           />
           <span className="hint">
             {pendingFile?.name} · {pendingFile ? formatBytes(pendingFile.size) : ''}
+          </span>
+        </div>
+      </Drawer>
+
+      <Drawer
+        open={!!renamingDoc}
+        title="Rename document"
+        onClose={() => setRenamingDoc(null)}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setRenamingDoc(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={uploading || renameLabel.trim().length < 2}
+              onClick={() => void renameDocument()}
+            >
+              {uploading ? 'Saving…' : 'Save heading'}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <label htmlFor="doc-rename">What is this document?</label>
+          <input
+            id="doc-rename"
+            className="input"
+            autoFocus
+            minLength={2}
+            maxLength={80}
+            placeholder="e.g. Signed SOW, Requirement doc"
+            value={renameLabel}
+            onChange={(e) => setRenameLabel(e.target.value)}
+          />
+          {/* The file itself is untouched — only what it is called here. */}
+          <span className="hint">
+            {renamingDoc?.name} · the file stays as it is
           </span>
         </div>
       </Drawer>

@@ -8,6 +8,7 @@ import type {
 import { formatINR, formatRelativeDateTime } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
+import { CopyButton } from '../components/CopyButton';
 import { Drawer } from '../components/Drawer';
 import { LeadStageChip, leadStageChip } from '../components/chips';
 import { useToast } from '../components/Toast';
@@ -416,11 +417,17 @@ export function LeadDetailDrawer({
         <div className="info-grid">
           <div>
             <div className="info-label">Phone</div>
-            <div className="info-value">{lead.phone ?? '—'}</div>
+            <div className="info-value row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+              <span>{lead.phone ?? '—'}</span>
+              {lead.phone && <CopyButton value={lead.phone} label="phone number" />}
+            </div>
           </div>
           <div>
             <div className="info-label">Email</div>
-            <div className="info-value">{lead.email ?? '—'}</div>
+            <div className="info-value row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+              <span>{lead.email ?? '—'}</span>
+              {lead.email && <CopyButton value={lead.email} label="email" />}
+            </div>
           </div>
           <div>
             <div className="info-label">Assigned to</div>

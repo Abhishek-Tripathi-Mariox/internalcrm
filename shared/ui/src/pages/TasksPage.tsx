@@ -92,7 +92,6 @@ function dueInRange(t: TaskDto, range: Exclude<DueRange, "">): boolean {
 interface TaskForm {
   title: string;
   description: string;
-  departmentId: string;
   projectId: string;
   milestoneId: string;
   assigneeId: string;
@@ -106,7 +105,6 @@ interface TaskForm {
 const emptyForm: TaskForm = {
   title: "",
   description: "",
-  departmentId: "",
   projectId: "",
   milestoneId: "",
   assigneeId: "",
@@ -213,19 +211,19 @@ export function TasksPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, tasks]);
 
-  // Options for the drawer selects, loaded per department.
-  const optionsDept = drawer.open ? form.departmentId : "";
+  /**
+   * Options for the drawer selects.
+   *
+   * Not scoped by a department the form asks for — it does not ask any more.
+   * A task belongs to the department of the project it is on, so the project
+   * list is simply what this person may already see, and the department
+   * follows from whichever project they pick.
+   */
   useEffect(() => {
     if (!drawer.open) return;
-    if (isCeo && !optionsDept) {
-      setOptionMembers([]);
-      setOptionProjects([]);
-      return;
-    }
-    const deptQuery = isCeo ? `?departmentId=${optionsDept}` : "";
     Promise.all([
-      api.get<{ items: UserDto[] }>(`/employees${deptQuery}`),
-      api.get<{ items: ProjectDto[] }>(`/projects${deptQuery}`),
+      api.get<{ items: UserDto[] }>("/employees?page=1&pageSize=100"),
+      api.get<{ items: ProjectDto[] }>("/projects?page=1&pageSize=100"),
     ])
       .then(([m, p]) => {
         setOptionMembers(m.items);
@@ -235,7 +233,7 @@ export function TasksPage() {
         setOptionMembers([]);
         setOptionProjects([]);
       });
-  }, [drawer.open, optionsDept, isCeo]);
+  }, [drawer.open]);
 
   // Dropdown options come from the tasks themselves, so they always match
   // what's actually on the board.
@@ -434,7 +432,6 @@ export function TasksPage() {
     setForm({
       ...emptyForm,
       status,
-      departmentId: isCeo ? "" : (user?.department?.id ?? ""),
     });
     setFormError(null);
     setDrawer({ open: true, editing: null });
@@ -444,7 +441,6 @@ export function TasksPage() {
     setForm({
       title: task.title,
       description: task.description ?? "",
-      departmentId: task.departmentId,
       projectId: task.projectId ?? "",
       milestoneId: task.milestoneId ?? "",
       assigneeId: task.assignee?.id ?? "",
@@ -484,7 +480,6 @@ export function TasksPage() {
         await api.post("/tasks", {
           title: form.title,
           description: form.description || undefined,
-          departmentId: isCeo ? form.departmentId : undefined,
           projectId: form.projectId,
           milestoneId: form.milestoneId,
           assigneeId: form.assigneeId || undefined,
@@ -1042,43 +1037,20 @@ export function TasksPage() {
               </select>
             </div>
           </div>
+          {/* Not a question: a task is work on a project, and the project has
+              a department already. Shown so it is clear where the task lands
+              once a project is picked. */}
           <div className="field">
-            <label htmlFor="t-dept">Department</label>
-            {isCeo && !drawer.editing ? (
-              <select
-                id="t-dept"
-                className="select"
-                required
-                value={form.departmentId}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    departmentId: e.target.value,
-                    projectId: "",
-                    assigneeId: "",
-                  })
-                }
-              >
-                <option value="" disabled>
-                  Select a department…
-                </option>
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                className="input"
-                value={
-                  drawer.editing
-                    ? drawer.editing.departmentName
-                    : (user?.department?.name ?? "")
-                }
-                disabled
-              />
-            )}
+            <label>Department</label>
+            <input
+              className="input"
+              value={
+                drawer.editing
+                  ? drawer.editing.departmentName
+                  : (selectedProject?.department.name ?? "Follows the project")
+              }
+              disabled
+            />
           </div>
           <div className="form-grid-2">
             <div className="field">
@@ -1096,7 +1068,11 @@ export function TasksPage() {
                     assigneeId: "",
                   })
                 }
-                disabled={isCeo && !drawer.editing && !form.departmentId}
+                // Where a task lives is fixed once it is filed: its hours were
+                // budgeted against that milestone, and moving it would carry
+                // them into another one without the check being re-run. The
+                // server refuses it too.
+                disabled={!!drawer.editing}
               >
                 <option value="" disabled>
                   Select a project…
@@ -1122,7 +1098,7 @@ export function TasksPage() {
                     assigneeId: "",
                   })
                 }
-                disabled={!form.projectId}
+                disabled={!!drawer.editing || !form.projectId}
               >
                 <option value="" disabled>
                   {form.projectId
@@ -1144,7 +1120,7 @@ export function TasksPage() {
               className="select"
               value={form.assigneeId}
               onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}
-              disabled={isCeo && !drawer.editing && !form.departmentId}
+              disabled={!form.milestoneId}
             >
               <option value="">Unassigned</option>
               {assigneeOptions.map((m) => (

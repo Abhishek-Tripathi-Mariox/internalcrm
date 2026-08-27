@@ -52,6 +52,9 @@ export function Dashboard() {
     .filter((d) => d.hoursThisMonth > 0)
     .sort((a, b) => b.hoursThisMonth - a.hoursThisMonth);
   const maxDeptHours = Math.max(1, ...deptHoursSorted.map((d) => d.hoursThisMonth));
+  const totalDeptHours = data.departments.reduce((sum, d) => sum + d.hoursThisMonth, 0);
+  const totalHeadcount = data.departments.reduce((sum, d) => sum + headcountOf(d), 0);
+  const hoursPerHead = totalHeadcount > 0 ? totalDeptHours / totalHeadcount : 0;
 
   return (
     <>
@@ -77,91 +80,115 @@ export function Dashboard() {
 
       <DashboardInsights data={data} />
 
-      <div className="card">
-          <div className="card-title">
-            <span className="row" style={{ gap: 8 }}>
-              <Icon name="chart" size={17} /> Hours by department
-            </span>
-          </div>
-          {deptHoursSorted.length === 0 ? (
-            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              Nothing booked this month yet.
-            </p>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-              {deptHoursSorted.map((d) => (
-                <div key={d.id}>
-                  <div className="row spread" style={{ marginBottom: 4 }}>
-                    <span style={{ fontSize: 13 }}>{d.name}</span>
-                    <span style={{ fontSize: 12.5, fontWeight: 600 }}>
-                      {formatHours(d.hoursThisMonth)}h
-                    </span>
-                  </div>
-                  <div className="progress">
-                    <span
-                      style={{
-                        width: `${Math.round((d.hoursThisMonth / maxDeptHours) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-      </div>
-
       <TeamWorkdayCard />
 
-      <div className="section-head">
-        <h2>Departments</h2>
-        <Link to="/ceo/employees">Manage in Team →</Link>
-      </div>
-      <div className="card" style={{ padding: 0 }}>
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Department</th>
-                <th style={{ width: '28%' }}>Headcount</th>
-                <th>Managers</th>
-                <th>Team leads</th>
-                <th>Employees</th>
-                <th>Projects</th>
-                <th>Pending tasks</th>
-              </tr>
-            </thead>
-            <tbody>
-              {deptPage.pageItems.map((d) => {
-                const headcount = headcountOf(d);
-                return (
-                  <tr key={d.id}>
-                    <td className="cell-main">{d.name}</td>
-                    <td>
-                      <div
-                        className="meter"
-                        title={`${headcount} member${headcount === 1 ? '' : 's'}`}
-                      >
-                        <span style={{ width: `${(headcount / maxHeadcount) * 100}%` }} />
-                      </div>
-                    </td>
-                    <td>{d.managerCount}</td>
-                    <td>{d.teamLeadCount}</td>
-                    <td>{d.employeeCount}</td>
-                    <td>{d.projectCount}</td>
-                    <td>{d.pendingTaskCount}</td>
+      {/* Two columns: the table counts people and work, the panel beside it
+          counts hours. Hours had a full-width row of its own further up, which
+          is a whole band of the page for four bars.
+
+          Each column carries its own heading, which is what puts "Manage in
+          Team" at the right edge of the table it belongs to — and what lines
+          the two cards up without any grid bookkeeping to get wrong. */}
+      <div className="dept-split">
+        <div className="dept-split-col">
+          <div className="section-head dept-split-head">
+            <h2>Departments</h2>
+            <Link to="/ceo/employees">Manage in Team →</Link>
+          </div>
+          <div className="card" style={{ padding: 0 }}>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Department</th>
+                    <th style={{ width: '28%' }}>Headcount</th>
+                    <th>Managers</th>
+                    <th>Team leads</th>
+                    <th>Employees</th>
+                    <th>Projects</th>
+                    <th>Pending tasks</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {deptPage.pageItems.map((d) => {
+                    const headcount = headcountOf(d);
+                    return (
+                      <tr key={d.id}>
+                        <td className="cell-main">{d.name}</td>
+                        <td>
+                          <div
+                            className="meter"
+                            title={`${headcount} member${headcount === 1 ? '' : 's'}`}
+                          >
+                            <span style={{ width: `${(headcount / maxHeadcount) * 100}%` }} />
+                          </div>
+                        </td>
+                        <td>{d.managerCount}</td>
+                        <td>{d.teamLeadCount}</td>
+                        <td>{d.employeeCount}</td>
+                        <td>{d.projectCount}</td>
+                        <td>{d.pendingTaskCount}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pagination
+              page={deptPage.page}
+              pageSize={deptPage.pageSize}
+              total={deptPage.total}
+              onPage={deptPage.setPage}
+              noun="departments"
+            />
+          </div>
         </div>
-        <Pagination
-          page={deptPage.page}
-          pageSize={deptPage.pageSize}
-          total={deptPage.total}
-          onPage={deptPage.setPage}
-          noun="departments"
-        />
+
+        <div className="dept-split-col">
+          <div className="section-head dept-split-head">
+            <h2>Hours this month</h2>
+          </div>
+          <div className="card">
+            {deptHoursSorted.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                Nothing booked this month yet.
+              </p>
+            ) : (
+              <>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                  {deptHoursSorted.map((d) => (
+                    <div key={d.id}>
+                      <div className="row spread" style={{ marginBottom: 4 }}>
+                        <span style={{ fontSize: 13 }}>{d.name}</span>
+                        <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                          {formatHours(d.hoursThisMonth)}h
+                        </span>
+                      </div>
+                      <div className="progress">
+                        <span
+                          style={{
+                            width: `${Math.round((d.hoursThisMonth / maxDeptHours) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {/* Hours per head, not just hours: a department of ten booking
+                    twice another's is not necessarily working harder. */}
+                <div className="divider" />
+                <div className="row spread">
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    Booked this month
+                  </span>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>
+                    {formatHours(totalDeptHours)}h · {formatHours(hoursPerHead)}h per person
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       </div>
     </>
   );

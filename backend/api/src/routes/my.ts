@@ -19,7 +19,7 @@ import { projectInclude, toScopedProjectDto } from '../lib/projectDto';
 import { syncMilestoneStatus, syncProjectStatus, syncStatuses } from '../lib/statusSync';
 import { startOfDay, taskInclude, toTaskDto } from '../lib/taskDto';
 import { assertValidTaskVocabulary } from '../lib/taskVocabulary';
-import { validateRefs } from './tasks';
+import { assertTaskStaysPut, validateRefs } from './tasks';
 import { authenticate, teamScopeIds } from '../middleware/auth';
 import { recordAudit } from '../services/audit';
 import { notify } from '../services/notify';
@@ -651,6 +651,7 @@ myRouter.patch(
       throw forbidden('You can only assign tasks to yourself or your own team.');
     }
 
+    assertTaskStaysPut(task, body);
     const effectiveProjectId = body.projectId === undefined ? task.projectId : body.projectId;
     const effectiveMilestoneId =
       body.milestoneId === undefined ? task.milestoneId : body.milestoneId;

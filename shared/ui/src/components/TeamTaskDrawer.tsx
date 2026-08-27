@@ -173,6 +173,8 @@ export function TeamTaskDrawer({
               id="tt-project"
               className="select"
               required
+              // Fixed once filed — see the manager form and the server rule.
+              disabled={!!task}
               value={form.projectId}
               onChange={(e) =>
                 setForm({ ...form, projectId: e.target.value, milestoneId: '', assigneeId: '' })
@@ -194,7 +196,7 @@ export function TeamTaskDrawer({
               id="tt-milestone"
               className="select"
               required
-              disabled={!form.projectId}
+              disabled={!!task || !form.projectId}
               value={form.milestoneId}
               onChange={(e) => setForm({ ...form, milestoneId: e.target.value, assigneeId: '' })}
             >

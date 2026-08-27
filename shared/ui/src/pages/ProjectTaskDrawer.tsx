@@ -339,6 +339,9 @@ export function ProjectTaskDrawer({
                 id="pt-milestone"
                 className="select"
                 required={!task || !!task.milestoneId}
+                // Fixed once filed — the hours were budgeted against this
+                // milestone. The server refuses a move too.
+                disabled={!!task}
                 value={form.milestoneId}
                 onChange={(e) =>
                   setForm({ ...form, milestoneId: e.target.value, assigneeId: '' })

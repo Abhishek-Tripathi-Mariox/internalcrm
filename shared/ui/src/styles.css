@@ -502,8 +502,24 @@ button {
   padding: var(--space-5);
 }
 
-.card + .card {
+.card + .card,
+.card + .two-col,
+.two-col + .card,
+.two-col + .two-col,
+.two-col + .table-card,
+.table-card + .two-col {
   margin-top: var(--space-4);
+}
+
+/*
+ * A new section starts further down than the next card does — that bigger
+ * break is what makes it read as a new section at all. `.section-head`
+ * carries it normally; the departments row carries it instead, because its
+ * heading sits inside a column rather than above the row.
+ */
+.two-col + .dept-split,
+.card + .dept-split {
+  margin-top: var(--space-6);
 }
 
 /*
@@ -1231,8 +1247,10 @@ table.table {
 .plist-head,
 .project-row {
   display: grid;
+  /* Milestone now carries a bar of its own, so it needs the same room the
+     project's progress column has rather than the width of a short label. */
   grid-template-columns:
-    minmax(170px, 2fr) minmax(140px, 1.5fr) minmax(150px, 1.6fr) minmax(110px, 1.3fr)
+    minmax(170px, 2fr) minmax(140px, 1.5fr) minmax(150px, 1.6fr) minmax(150px, 1.6fr)
     minmax(120px, 1.2fr) minmax(84px, 1fr) minmax(90px, 0.9fr);
   gap: 16px;
   align-items: center;
@@ -1502,6 +1520,69 @@ table.table {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+/* Phone and email on a lead card, each with its copy button. The value
+   truncates rather than wrapping: a long address must not push the card's
+   own layout around. */
+.lead-contact {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.lead-contact > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.lead-contact .txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icon-btn.xs {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+
+/* Departments and their hours: the columns come from the shared rule above.
+   The heading lives inside each column because "Manage in Team" is the
+   table's link, not the row's — and a heading on both sides is what lines the
+   two cards up with nothing to compute. */
+.dept-split-head {
+  /* The row above already provides the gap. */
+  margin-top: 0;
+}
+
+@media (max-width: 1100px) {
+  .dept-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Team Workday, split into two columns of five. Below the breakpoint they
+   stack, which is the same ten people in one column rather than a table
+   squeezed to half a phone's width. */
+.workday-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 20px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .workday-split {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* Lead card info block (last activity / next follow-up) */
@@ -2285,6 +2366,30 @@ table.table {
   animation: fade-in 0.15s ease;
 }
 
+/* The report dialog needs room for a wide monospace block; the confirm
+   dialog's 420px would wrap every aligned column. */
+.dialog.dialog-wide {
+  max-width: 720px;
+}
+
+.report-text {
+  margin: 0;
+  padding: 14px;
+  max-height: 55vh;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 8px);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  /* pre-wrap, not pre: a long requirement should wrap rather than push a
+     horizontal scrollbar across the whole report. */
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-1);
+}
+
 .dialog {
   background: var(--surface);
   border-radius: var(--radius-drawer);
@@ -3025,11 +3130,24 @@ table.table {
   color: var(--ink-3);
 }
 
-.two-col {
+/*
+ * A main column and a narrower side column. Every such row on a page shares
+ * this one rule — two rows with slightly different ratios read as a mistake,
+ * because the seam between the columns wanders as the eye goes down.
+ */
+.two-col,
+.dept-split {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: var(--space-4);
   align-items: start;
+}
+
+/* A grid item is min-content wide by default, so a table inside one would
+   push its column past its share. */
+.two-col > *,
+.dept-split > * {
+  min-width: 0;
 }
 
 /* Two peer cards of equal weight (e.g. the profile page) — equal widths and

@@ -169,6 +169,13 @@ export interface MilestoneDto {
   hours: number;
   order: number;
   status: MilestoneStatus;
+  /**
+   * Hours booked against this milestone's tasks — the same measure the
+   * project's own `usedHours` uses, narrowed to one milestone. Time booked
+   * against the project as a whole belongs to no milestone and is not counted
+   * here, so the milestones can add up to less than the project.
+   */
+  usedHours: number;
   allocations: Array<{
     userId: string;
     userName: string;
@@ -266,6 +273,12 @@ export interface CreateProjectInput {
     hours: number;
     team: Array<{ userId: string; hours: number }>;
   }>;
+  /**
+   * Files that arrive with the project — a signed contract, the scope
+   * document. Each carries a heading saying what it is, because a filename
+   * usually does not. At most five: the whole form travels in one request.
+   */
+  documents?: Array<{ name: string; url: string; size?: number; label: string }>;
 }
 
 export interface TaskAttachmentDto {
@@ -392,7 +405,12 @@ export interface CeoDashboardDto extends DashboardInsightsDto {
 
 /** Things that are quietly rotting. Every one of these is somebody's job. */
 export interface AttentionCountsDto {
-  overdueFollowUps: number;
+  /**
+   * Null when chasing leads is not this scope's work at all — a developer has
+   * no follow-ups to be behind on, and a card reading zero is a card about
+   * somebody else's job.
+   */
+  overdueFollowUps: number | null;
   overdueTasks: number;
   unassignedTasks: number;
   /** Open tasks nobody has touched in a fortnight. */
@@ -618,6 +636,11 @@ export interface WorkdayDto {
   workedSeconds: number;
   endedAt: string | null;
   targetHours: number;
+  /**
+   * Why the system closed this day, when nobody did. Null on every day its
+   * owner ended — there is nothing to explain about those.
+   */
+  autoEndReason: string | null;
 }
 
 /** One end-of-day report row: employees book onto their tasks (taskId),
@@ -650,6 +673,8 @@ export interface WorkdayHistoryEntryDto {
   logs: WorkdayLogDto[];
   /** The end-of-day comment, when one was filed. */
   summary: string | null;
+  /** Set when the system closed the day at midnight instead of its owner. */
+  autoEndReason: string | null;
   /** Lead touchpoints that day — a sales day's whole content. */
   leads: { count: number; items: TimesheetLeadActivityDto[] };
 }
@@ -831,6 +856,8 @@ export interface TimesheetRowDto {
   workedSeconds: number;
   /** The end-of-day comment, when one was filed. */
   note: string | null;
+  /** Set when the system closed the day at midnight instead of its owner. */
+  autoEndReason: string | null;
   /**
    * Lead work done that day. Sales days are spent on leads rather than on
    * bookable project hours, so a grid of project columns alone would show
@@ -879,6 +906,7 @@ export type NotificationKind =
   | 'CR_RAISED'
   | 'PROJECT_ASSIGNED'
   | 'TEAM_CHANGED'
+  | 'WORKDAY_AUTO_ENDED'
   | 'FOLLOW_UP_DUE'
   | 'DEADLINE_NEAR'
   | 'PASSWORD_REQUEST';
@@ -1027,6 +1055,66 @@ export interface MemberOverviewDto {
   openLeads: number;
   /** Their last few touchpoints, whatever kind of work they do. */
   recentTasks: Array<{ id: string; title: string; status: string; updatedAt: string }>;
+}
+
+/**
+ * One lead as it appears in a day's sales report.
+ *
+ * Raw keys, not labels: the report is worded where the board's stage and
+ * source labels already live, so the two cannot drift into calling the same
+ * status different things.
+ */
+export interface SalesReportLeadDto {
+  id: string;
+  code: string | null;
+  /** Contact person. */
+  name: string;
+  company: string | null;
+  stage: string;
+  source: string;
+  priority: string;
+  requirement: string | null;
+  nextFollowUp: string | null;
+  owner: { id: string; name: string } | null;
+  /** What was written on it that day, if anything was. */
+  note: string | null;
+}
+
+/** One row of a lead import, as a spreadsheet carries it. */
+export interface LeadImportRowInput {
+  name: string;
+  company?: string;
+  email?: string;
+  phone: string;
+  source?: string;
+  stage?: string;
+  priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  value?: number;
+  requirements?: string;
+  notes?: string;
+  /** Owner by name or work email; blank means the importer. */
+  owner?: string;
+}
+
+/**
+ * What an import did, or would do.
+ *
+ * `ready` is what passed every check; `imported` is what was actually written,
+ * and stays 0 on a dry run. A row that failed is listed rather than fixed —
+ * quietly correcting forty rows of five hundred is worse than saying which
+ * forty were left out.
+ */
+export interface LeadImportResultDto {
+  imported: number;
+  ready: number;
+  errors: Array<{ row: number; name: string; reason: string }>;
+  dryRun?: boolean;
+}
+
+/** `/api/leads/report?date=` — the day's lead work, unshaped. */
+export interface SalesReportDto {
+  date: string;
+  items: SalesReportLeadDto[];
 }
 
 /** A lead that can still become a project — what the project form's picker shows. */

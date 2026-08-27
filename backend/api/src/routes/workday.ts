@@ -65,6 +65,7 @@ interface WorkdayRecord {
   workedSeconds: number;
   endedAt: Date | null;
   targetHours: number;
+  autoEndReason?: string | null;
 }
 
 function toDto(w: WorkdayRecord) {
@@ -77,6 +78,9 @@ function toDto(w: WorkdayRecord) {
     workedSeconds: w.workedSeconds,
     endedAt: w.endedAt?.toISOString() ?? null,
     targetHours: w.targetHours,
+    // Set only when the system closed the day. A day the person ended has
+    // nothing to explain.
+    autoEndReason: w.autoEndReason ?? null,
   };
 }
 
@@ -485,6 +489,7 @@ async function buildHistory(
     workedSeconds: liveSeconds(w),
     targetHours: w.targetHours,
     summary: w.summary,
+    autoEndReason: w.autoEndReason ?? null,
     logs: w.timeLogs.map((l) => ({
       id: l.id,
       hours: l.hours,
@@ -659,6 +664,7 @@ async function buildTimesheet(
         workedSeconds: true,
         lastStartedAt: true,
         summary: true,
+        autoEndReason: true,
       },
     }),
     prisma.timeLog.findMany({
@@ -734,6 +740,7 @@ async function buildTimesheet(
       hours,
       total,
       note: day?.summary ?? null,
+      autoEndReason: day?.autoEndReason ?? null,
       leads: dayLeads,
       workedSeconds: day
         ? day.status === "WORKING"

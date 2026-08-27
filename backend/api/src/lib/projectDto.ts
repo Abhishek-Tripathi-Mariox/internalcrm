@@ -38,6 +38,11 @@ export const projectInclude = {
       allocations: {
         include: { user: { select: { id: true, name: true, title: true } } },
       },
+      // Hours booked against this milestone's work. Read through the tasks
+      // because that is the only thing a time log names — a log filed against
+      // the project as a whole belongs to no milestone, and is deliberately
+      // not counted into one.
+      tasks: { select: { timeLogs: { select: { hours: true } } } },
     },
   },
   changeRequests: {
@@ -139,6 +144,7 @@ interface ProjectRecord {
       hours: number;
       user: { id: string; name: string; title: string | null };
     }>;
+    tasks: Array<{ timeLogs: Array<{ hours: number }> }>;
   }>;
   changeRequests: CrRecord[];
   documents: Array<{
@@ -195,6 +201,12 @@ export function toProjectDto(p: ProjectRecord): ProjectDto {
     hours: m.hours,
     order: m.order,
     status: m.status as MilestoneDto['status'],
+    // Rounded to the cent of an hour, like every other booked figure: time
+    // arrives in quarter hours and floats do not add up cleanly.
+    usedHours:
+      Math.round(
+        m.tasks.reduce((s, t) => s + t.timeLogs.reduce((n, l) => n + l.hours, 0), 0) * 100,
+      ) / 100,
     allocations: m.allocations.map((a) => ({
       userId: a.user.id,
       userName: a.user.name,

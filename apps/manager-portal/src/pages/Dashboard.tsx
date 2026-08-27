@@ -8,6 +8,7 @@ import {
   LoadingBlock,
   PageHeader,
   StatCard,
+  TeamWorkdayCard,
   UserStatusChip,
   WorkSessionCard,
   api,
@@ -66,6 +67,11 @@ export function Dashboard() {
       {/* Same panels the CEO gets, scoped to this department — including the
           sales pipeline, which only appears when the department has leads. */}
       <DashboardInsights data={data} />
+
+      {/* The same attendance card the CEO reads, narrowed to this department
+          by the server — who is in today is a supervisor's first question
+          whatever level they sit at. */}
+      <TeamWorkdayCard />
 
       <div className="section-head">
         <h2>Your team</h2>

@@ -11,6 +11,7 @@ import {
   StatCard,
   Tag,
   TaskStatusChip,
+  TeamWorkdayCard,
   UserStatusChip,
   WorkSessionCard,
   api,
@@ -79,6 +80,11 @@ export function Dashboard() {
         projectHref={() => '/employee/projects'}
         hideTiles={data.kind === 'employee' ? ['unassignedTasks'] : []}
       />
+
+      {/* A lead sees their own team's day, exactly as a manager sees their
+          department's and the CEO the company's. A plain employee has no team
+          to look at, and the route would refuse them anyway. */}
+      {data.kind === 'teamlead' && <TeamWorkdayCard />}
 
       {data.kind === 'teamlead' && (
         <>

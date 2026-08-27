@@ -55,6 +55,19 @@ export function EditProjectDrawer({
   const isCeo = user?.role === 'SUPER_ADMIN';
   const nextKey = useRef(1);
 
+  /**
+   * Document work saves the moment it is done, not with the form.
+   *
+   * Files are megabytes: carrying them in the project's own save would make
+   * every "Save changes" a huge request, and a cancelled form that had already
+   * uploaded would leave the bytes behind anyway. The section says so plainly
+   * rather than pretending they are staged.
+   */
+  const [docBusy, setDocBusy] = useState<string | null>(null);
+  const [docError, setDocError] = useState<string | null>(null);
+  const [labels, setLabels] = useState<Record<string, string>>({});
+  const docInput = useRef<HTMLInputElement>(null);
+
   const [managers, setManagers] = useState<UserDto[]>([]);
   const [members, setMembers] = useState<UserDto[]>([]);
   const teamLeads = useMemo(
@@ -77,6 +90,82 @@ export function EditProjectDrawer({
   const [msEdit, setMsEdit] = useState<Record<string, MsEditRow>>({});
   const [newMs, setNewMs] = useState<NewMilestoneRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  /** Reads a picked file as the data URL every attachment in this app uses. */
+  const readFile = (file: File) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(new Error('unreadable'));
+      reader.readAsDataURL(file);
+    });
+
+  const addDocument = async (file: File | undefined) => {
+    if (!file) return;
+    setDocError(null);
+    if (file.size > 10 * 1024 * 1024) {
+      setDocError(`"${file.name}" is over 10 MB.`);
+      return;
+    }
+    setDocBusy('new');
+    try {
+      const res = await api.post<{ item: ProjectDto }>(
+        `/projects/${project.id}/documents`,
+        {
+          name: file.name,
+          // A heading is required, and one is not typed yet — the filename
+          // stands in until it is edited, which the row invites straight away.
+          label: file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Document',
+          url: await readFile(file),
+          size: file.size,
+        },
+      );
+      onUpdated(res.item);
+      toast('success', `"${file.name}" added.`);
+    } catch (err) {
+      setDocError(err instanceof ApiError ? err.message : 'Could not attach that file.');
+    } finally {
+      setDocBusy(null);
+      if (docInput.current) docInput.current.value = '';
+    }
+  };
+
+  const renameDocument = async (docId: string) => {
+    const label = (labels[docId] ?? '').trim();
+    if (label.length < 2) {
+      setDocError('A heading needs at least two characters.');
+      return;
+    }
+    setDocBusy(docId);
+    setDocError(null);
+    try {
+      const res = await api.patch<{ item: ProjectDto }>(
+        `/projects/${project.id}/documents/${docId}`,
+        { label },
+      );
+      onUpdated(res.item);
+      toast('success', 'Heading updated.');
+    } catch (err) {
+      setDocError(err instanceof ApiError ? err.message : 'Could not rename that document.');
+    } finally {
+      setDocBusy(null);
+    }
+  };
+
+  const removeDocument = async (docId: string, name: string) => {
+    setDocBusy(docId);
+    setDocError(null);
+    try {
+      await api.delete(`/projects/${project.id}/documents/${docId}`);
+      const fresh = await api.get<{ item: ProjectDto }>(`/projects/${project.id}`);
+      onUpdated(fresh.item);
+      toast('success', `"${name}" removed.`);
+    } catch (err) {
+      setDocError(err instanceof ApiError ? err.message : 'Could not remove that document.');
+    } finally {
+      setDocBusy(null);
+    }
+  };
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -111,6 +200,11 @@ export function EditProjectDrawer({
     );
     setNewMs([]);
     setError(null);
+    setDocError(null);
+    setLabels(
+      Object.fromEntries(project.documents.map((d) => [d.id, d.label ?? ''])),
+    );
+    if (docInput.current) docInput.current.value = '';
     if (isCeo) {
       api
         .get<{ items: UserDto[] }>(
@@ -635,6 +729,90 @@ export function EditProjectDrawer({
             h.
           </div>
         )}
+
+        <div className="divider" />
+
+        <h3 className="drawer-section-title">
+          <Icon name="file" size={17} /> Documents
+        </h3>
+        <p className="cell-sub" style={{ margin: '0 0 10px' }}>
+          Files save as soon as you add, rename or remove them — they are not part
+          of "Save changes". Anything that came with the lead lives on the lead and
+          is not editable here.
+        </p>
+
+        {docError && (
+          <div className="form-error" role="alert">
+            {docError}
+          </div>
+        )}
+
+        {project.documents.length === 0 && (
+          <p className="muted" style={{ fontSize: 13, margin: '0 0 10px' }}>
+            Nothing uploaded yet.
+          </p>
+        )}
+
+        {project.documents.map((d) => {
+          const label = labels[d.id] ?? '';
+          const changed = label.trim() !== (d.label ?? '');
+          return (
+            <div key={d.id} className="list-row">
+              <Icon name="file" size={16} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <input
+                  className="input"
+                  maxLength={80}
+                  placeholder="What is this? e.g. Signed SOW"
+                  value={label}
+                  onChange={(e) =>
+                    setLabels((prev) => ({ ...prev, [d.id]: e.target.value }))
+                  }
+                />
+                <span className="hint">{d.name}</span>
+              </div>
+              {/* Save only appears once the heading actually differs, so the
+                  row is not a permanent invitation to press something. */}
+              {changed && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={docBusy === d.id}
+                  onClick={() => void renameDocument(d.id)}
+                >
+                  {docBusy === d.id ? 'Saving…' : 'Save'}
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label={`Remove ${d.name}`}
+                title="Remove"
+                disabled={docBusy === d.id}
+                onClick={() => void removeDocument(d.id, d.name)}
+              >
+                <Icon name="trash" size={16} />
+              </button>
+            </div>
+          );
+        })}
+
+        <button
+          type="button"
+          className="add-dashed"
+          style={{ marginTop: 10 }}
+          disabled={docBusy === 'new'}
+          onClick={() => docInput.current?.click()}
+        >
+          <Icon name="plus" size={15} />{' '}
+          {docBusy === 'new' ? 'Uploading…' : 'Attach a document'}
+        </button>
+        <input
+          ref={docInput}
+          type="file"
+          style={{ display: 'none' }}
+          onChange={(e) => void addDocument(e.target.files?.[0])}
+        />
 
         <p className="hint" style={{ color: 'var(--ink-3)', fontSize: 12.5, marginTop: 12 }}>
           Status is changed from the page header. New milestones get their M-number

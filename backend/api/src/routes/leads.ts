@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import type { LeadDto, LeadNoteDto, LeadOptionsDto } from '../../../../shared/types/src/index';
+import type {
+  LeadDto,
+  LeadNoteDto,
+  LeadOptionsDto,
+  SalesReportLeadDto,
+} from '../../../../shared/types/src/index';
 import { asyncHandler, forbidden, notFound, parseBody, validationError } from '../lib/errors';
 import { pageArgs, pageResponse, readPageParams, searchFilter } from '../lib/pagination';
 import { prisma } from '../lib/prisma';
@@ -533,6 +538,86 @@ leadsRouter.get(
   }),
 );
 
+/**
+ * The day's lead work, for the report a supervisor sends out.
+ *
+ * A lead is in it when something actually happened on it that day — an
+ * activity was logged, or the lead was created. A list of every open lead
+ * would be the pipeline, not a report of the day.
+ *
+ * Raw keys and raw text come back; the wording, the grouping and the
+ * percentages are worked out where the stage and source labels already live,
+ * so the report cannot start calling a status something the board does not.
+ *
+ * Closed to employees: this is a view across other people's work, which is
+ * what makes it a supervisor's report rather than a to-do list.
+ */
+leadsRouter.get(
+  '/report',
+  requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD'),
+  asyncHandler(async (req, res) => {
+    const user = req.user!;
+    const date = typeof req.query.date === 'string' ? req.query.date : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw validationError('Pick a date (YYYY-MM-DD) for the report.');
+    }
+    // Server-local day bounds: the same clock the activities were stamped by.
+    const [y, m, d] = date.split('-').map(Number);
+    const from = new Date(y, m - 1, d);
+    const to = new Date(y, m - 1, d + 1);
+
+    const leads = await prisma.lead.findMany({
+      where: {
+        AND: [
+          await leadScope(user),
+          {
+            OR: [
+              { activities: { some: { occurredAt: { gte: from, lt: to } } } },
+              { createdAt: { gte: from, lt: to } },
+            ],
+          },
+        ],
+      },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        company: true,
+        stage: true,
+        source: true,
+        priority: true,
+        requirements: true,
+        nextFollowUp: true,
+        assignee: { select: { id: true, name: true } },
+        activities: {
+          where: { occurredAt: { gte: from, lt: to } },
+          orderBy: { occurredAt: 'desc' },
+          select: { note: true, type: true },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const items: SalesReportLeadDto[] = leads.map((l) => ({
+      id: l.id,
+      code: l.code,
+      name: l.name,
+      company: l.company,
+      stage: l.stage,
+      source: l.source,
+      priority: l.priority,
+      requirement: l.requirements,
+      nextFollowUp: l.nextFollowUp?.toISOString() ?? null,
+      owner: l.assignee,
+      // The day's own words. An automatic entry ("Won — converted into …")
+      // is still what happened, so SYSTEM notes count too.
+      note: l.activities.find((a) => a.note?.trim())?.note ?? null,
+    }));
+
+    res.json({ date, items });
+  }),
+);
+
 leadsRouter.get(
   '/:id',
   asyncHandler(async (req, res) => {
@@ -818,6 +903,202 @@ const activitySchema = z.object({
   attachmentName: z.string().trim().max(200).optional(),
   attachmentUrl: z.string().regex(ATTACHMENT_RE).max(15_000_000).optional(),
 });
+
+// ---- Bulk import ----
+
+const importRowSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  company: z.string().trim().max(100).optional(),
+  email: z.string().trim().toLowerCase().max(200).optional(),
+  phone: z.string().trim().min(5).max(20),
+  source: z.string().trim().max(40).optional(),
+  stage: z.string().trim().max(40).optional(),
+  priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
+  value: z.number().int().min(0).max(1000000000).optional(),
+  requirements: z.string().trim().max(2000).optional(),
+  notes: z.string().trim().max(1000).optional(),
+  /** Owner by name or email, as a spreadsheet would carry it. */
+  owner: z.string().trim().max(200).optional(),
+});
+
+/**
+ * One batch. Big enough for a bought list, small enough that a mistake is
+ * still something a person can undo by hand.
+ */
+const MAX_IMPORT_ROWS = 500;
+
+const importSchema = z.object({
+  rows: z.array(importRowSchema).min(1).max(MAX_IMPORT_ROWS),
+  /**
+   * Check everything and write nothing. The dialog runs this first, so the
+   * count of duplicates and errors is the real one rather than a guess the
+   * client made from the file alone.
+   */
+  dryRun: z.boolean().optional(),
+});
+
+/**
+ * Loads a spreadsheet of leads.
+ *
+ * Every row goes through the same rules a typed-in lead does — one mobile one
+ * lead, a source and stage that exist in the vocabulary, an owner who is
+ * really in the department. A row that fails is reported and skipped, never
+ * silently corrected: a file of five hundred rows where forty were quietly
+ * changed is worse than one that says which forty it would not take.
+ *
+ * Supervisory, unlike creating a single lead: an import is bulk work on other
+ * people's pipelines, and one bad file can bury a team.
+ */
+leadsRouter.post(
+  '/import',
+  requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD'),
+  asyncHandler(async (req, res) => {
+    const user = req.user!;
+    const body = parseBody(importSchema, req.body);
+    const departmentId = await resolveLeadDepartment(user);
+    const options = await getLeadOptions();
+
+    // Matched case-insensitively: a spreadsheet says "ppc" and "Budget
+    // Constraint" where the vocabulary holds "PPC" and "BUDGET_CONSTRAINT".
+    const keyOfLabel = (values: string[], raw: string): string | null => {
+      const wanted = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+      return (
+        values.find((v) => v.toLowerCase() === wanted) ??
+        values.find((v) => v.toLowerCase().replace(/_/g, ' ') === raw.trim().toLowerCase()) ??
+        null
+      );
+    };
+
+    // Everyone who could own a lead here, by name and by email.
+    const people = await prisma.user.findMany({
+      where: { departmentId, status: 'ACTIVE' },
+      select: { id: true, name: true, email: true },
+    });
+    const byOwner = new Map<string, string>();
+    for (const p of people) {
+      byOwner.set(p.name.toLowerCase(), p.id);
+      byOwner.set(p.email.toLowerCase(), p.id);
+    }
+
+    const errors: Array<{ row: number; name: string; reason: string }> = [];
+    const ready: Array<{ row: number; data: Record<string, unknown> }> = [];
+    // Within the file as well as against the database: a list bought twice
+    // usually carries the same number twice.
+    const seenPhones = new Map<string, number>();
+
+    for (const [i, row] of body.rows.entries()) {
+      const at = i + 1;
+      const fail = (reason: string) => errors.push({ row: at, name: row.name, reason });
+
+      const phoneKey = phoneKeyOf(row.phone);
+      if (!phoneKey) {
+        fail('That phone number has no digits in it.');
+        continue;
+      }
+      const twice = seenPhones.get(phoneKey);
+      if (twice) {
+        fail(`Same mobile number as row ${twice} in this file.`);
+        continue;
+      }
+      const clash = await prisma.lead.findFirst({
+        where: { phoneKey },
+        select: { code: true, name: true, company: true },
+      });
+      if (clash) {
+        fail(
+          `Already in the pipeline as ${clash.code ?? 'an existing lead'} — ${clash.company ?? clash.name}.`,
+        );
+        continue;
+      }
+
+      let source = 'OTHER';
+      if (row.source) {
+        const match = keyOfLabel(options.sources, row.source);
+        if (!match) {
+          fail(`Unknown source "${row.source}" — add it to the dropdown first.`);
+          continue;
+        }
+        source = match;
+      }
+      let stage = 'NEW';
+      if (row.stage) {
+        const match = keyOfLabel(options.stages, row.stage);
+        if (!match) {
+          fail(`Unknown status "${row.stage}" — add it to the dropdown first.`);
+          continue;
+        }
+        stage = match;
+      }
+      if (row.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(row.email)) {
+        fail(`"${row.email}" is not an email address.`);
+        continue;
+      }
+
+      let assigneeId: string | null = user.id;
+      if (row.owner) {
+        const found = byOwner.get(row.owner.toLowerCase());
+        if (!found) {
+          fail(`No one called "${row.owner}" in this department.`);
+          continue;
+        }
+        assigneeId = found;
+      } else if (user.departmentId !== departmentId) {
+        // The CEO sits outside sales: their import lands unassigned rather
+        // than on their own name.
+        assigneeId = null;
+      }
+
+      seenPhones.set(phoneKey, at);
+      ready.push({
+        row: at,
+        data: {
+          name: row.name,
+          company: row.company || null,
+          email: row.email || null,
+          phone: row.phone,
+          phoneKey,
+          source,
+          stage,
+          priority: row.priority ?? 'MEDIUM',
+          value: row.value ?? 0,
+          requirements: row.requirements || null,
+          notes: row.notes || null,
+          departmentId,
+          assigneeId,
+          createdById: user.id,
+        },
+      });
+    }
+
+    if (body.dryRun) {
+      res.json({ imported: 0, ready: ready.length, errors, dryRun: true });
+      return;
+    }
+
+    // Codes are sequential, so the rows are written one at a time rather than
+    // in a createMany — a batch would hand every row the same code.
+    const created: string[] = [];
+    for (const item of ready) {
+      const lead = await prisma.lead.create({
+        data: { ...item.data, code: await nextLeadCode() } as never,
+        include: leadInclude,
+      });
+      created.push(lead.id);
+    }
+
+    if (created.length > 0) {
+      await recordAudit(req, {
+        action: 'CREATE',
+        entityType: 'Lead',
+        entityLabel: `Imported ${created.length} lead${created.length === 1 ? '' : 's'}`,
+        departmentId,
+        newValue: { imported: created.length, skipped: errors.length },
+      });
+    }
+
+    res.status(201).json({ imported: created.length, ready: ready.length, errors });
+  }),
+);
 
 leadsRouter.post(
   '/:id/activities',

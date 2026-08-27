@@ -6,7 +6,8 @@ export type NotificationKind =
   | 'TASK_MOVED'
   | 'CR_RAISED'
   | 'PROJECT_ASSIGNED'
-  | 'TEAM_CHANGED';
+  | 'TEAM_CHANGED'
+  | 'WORKDAY_AUTO_ENDED';
 
 export interface NotifyEntry {
   kind: NotificationKind;
@@ -31,9 +32,34 @@ export async function notify(
   entry: NotifyEntry,
 ): Promise<void> {
   const actorId = req.user?.id ?? null;
-  const recipients = [...new Set(recipientIds.filter((id): id is string => !!id))].filter(
-    (id) => id !== actorId,
+  // Nobody needs telling about their own click.
+  await write(
+    recipientIds.filter((id) => id !== actorId),
+    actorId,
+    entry,
   );
+}
+
+/**
+ * The same, for something the app did on its own.
+ *
+ * `actorId` stays null, which is what the feed reads as "the system" — there
+ * is no person to name, and naming whoever happened to be signed in would be
+ * a lie about who did it.
+ */
+export async function notifySystem(
+  recipientIds: Array<string | null | undefined>,
+  entry: NotifyEntry,
+): Promise<void> {
+  await write(recipientIds, null, entry);
+}
+
+async function write(
+  recipientIds: Array<string | null | undefined>,
+  actorId: string | null,
+  entry: NotifyEntry,
+): Promise<void> {
+  const recipients = [...new Set(recipientIds.filter((id): id is string => !!id))];
   if (recipients.length === 0) return;
 
   try {
