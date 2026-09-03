@@ -18,6 +18,7 @@ import { SearchSelect } from '../components/SearchSelect';
 import { Pagination, usePagination } from '../components/Pagination';
 import { StatCard } from '../components/StatCard';
 import { EmptyState, ErrorState, LoadingBlock } from '../components/States';
+import { loadAssignableMembers } from '../components/assignableMembers';
 import { useToast } from '../components/Toast';
 import { Icon, type IconName } from '../icons';
 import { LeadDetailDrawer } from './LeadDetailDrawer';
@@ -218,12 +219,7 @@ export function FollowUpsPage() {
 
   useEffect(() => {
     load();
-    if (!isEmployee) {
-      api
-        .get<{ items: UserDto[] }>('/employees')
-        .then((r) => setMembers(r.items))
-        .catch(() => setMembers([]));
-    }
+    void loadAssignableMembers(user).then(setMembers);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

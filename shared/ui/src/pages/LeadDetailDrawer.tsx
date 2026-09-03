@@ -8,6 +8,7 @@ import type {
 import { formatINR, formatRelativeDateTime } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
 import { useAuth } from '../auth';
+import { loadAssignableMembers } from '../components/assignableMembers';
 import { CopyButton } from '../components/CopyButton';
 import { Drawer } from '../components/Drawer';
 import { LeadStageChip, leadStageChip } from '../components/chips';
@@ -153,12 +154,14 @@ export function LeadDetailDrawer({
       .get<LeadOptionsDto>('/leads/options')
       .then(setOptions)
       .catch(() => setOptions(null));
-    if (!isEmployee) {
-      api
-        .get<{ items: UserDto[] }>('/employees')
-        .then((r) => setMembers(r.items.filter((m) => m.department?.id === lead.departmentId)))
-        .catch(() => setMembers([]));
-    }
+    // Whoever this person may hand work to, from the door their role can
+    // open — plus the lead's current owner, so the pre-selected name is
+    // always actually in the list.
+    void loadAssignableMembers(user, [lead.assignee]).then((people) =>
+      setMembers(
+        people.filter((m) => !m.department || m.department.id === lead.departmentId),
+      ),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lead?.id]);
 

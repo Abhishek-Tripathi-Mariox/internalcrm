@@ -5272,6 +5272,50 @@ describe('importing a spreadsheet of leads', () => {
   });
 });
 
+describe('who a follow-up lands on', () => {
+  it('defaults to the lead\'s owner, and a lead may point it at their team', async () => {
+    const lead = await techTeamLead.post('/api/leads').send({
+      name: 'Follow Up Owner',
+      phone: '9871200821',
+      assigneeId: ids.techEmployee,
+    });
+    expect(lead.status).toBe(201);
+    const leadId = lead.body.item.id;
+
+    // No assignee named: it goes to whoever owns the lead, not to whoever
+    // happened to schedule it.
+    const defaulted = await techTeamLead.post(`/api/leads/${leadId}/follow-ups`).send({
+      type: 'CALL',
+      scheduledAt: new Date(Date.now() + 86400000).toISOString(),
+    });
+    expect(defaulted.status).toBe(201);
+    expect(defaulted.body.item.followUps[0].assignee.id).toBe(ids.techEmployee);
+
+    // Named: anyone on their team, including themselves.
+    const toSelf = await techTeamLead.post(`/api/leads/${leadId}/follow-ups`).send({
+      type: 'CALL',
+      scheduledAt: new Date(Date.now() + 172800000).toISOString(),
+      assigneeId: ids.techTeamLead,
+    });
+    expect(toSelf.status).toBe(201);
+    expect(
+      toSelf.body.item.followUps.some(
+        (f: { assignee: { id: string } | null }) => f.assignee?.id === ids.techTeamLead,
+      ),
+    ).toBe(true);
+
+    // Outside the team it is refused, the same as handing over the lead.
+    const outside = await techTeamLead.post(`/api/leads/${leadId}/follow-ups`).send({
+      type: 'CALL',
+      scheduledAt: new Date(Date.now() + 259200000).toISOString(),
+      assigneeId: ids.techManager,
+    });
+    expect(outside.status).toBe(403);
+
+    await prisma.lead.delete({ where: { id: leadId } });
+  });
+});
+
 describe('who a team lead can hand a lead to', () => {
   it('is their own team, the same names the team page shows', async () => {
     // Their own, as before.
