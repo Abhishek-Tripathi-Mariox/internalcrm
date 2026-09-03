@@ -1926,20 +1926,25 @@ export function ProjectDetailsPage() {
         // Says what actually goes, rather than "this cannot be undone" — the
         // tasks are the part people do not expect.
         message={
-          project.usedHours > 0
-            ? `${formatHours(project.usedHours)}h have been booked against this project. Those hours are somebody's recorded day and would be left on their timesheet with nothing behind them, so it cannot be deleted — mark it completed or on hold instead.`
-            : `${project.name} and everything filed under it — ${project.taskCount} task${
-                project.taskCount === 1 ? '' : 's'
-              }, ${project.milestones.length} milestone${
-                project.milestones.length === 1 ? '' : 's'
-              }, ${project.documents.length} document${
-                project.documents.length === 1 ? '' : 's'
-              } and its change requests — will be removed for everyone.`
+          `${project.name} and everything filed under it — ${project.taskCount} task${
+            project.taskCount === 1 ? '' : 's'
+          }, ${project.milestones.length} milestone${
+            project.milestones.length === 1 ? '' : 's'
+          }, ${project.documents.length} document${
+            project.documents.length === 1 ? '' : 's'
+          } and its change requests — will be removed for everyone.` +
+          // Says what survives, because "everything goes" would be wrong on
+          // both counts and these are the two people ask about afterwards.
+          (project.usedHours > 0
+            ? ` The ${formatHours(project.usedHours)}h already booked stay on people's timesheets, without a project against them.`
+            : '') +
+          (project.lead
+            ? ` ${project.lead.code ?? 'The lead'} goes back into the pipeline, out of Won.`
+            : '')
         }
         confirmLabel="Delete project"
         danger
         busy={deleteBusy}
-        disabled={project.usedHours > 0}
         onConfirm={() => void confirmDeleteProject()}
         onCancel={() => setDeletingProject(false)}
       />

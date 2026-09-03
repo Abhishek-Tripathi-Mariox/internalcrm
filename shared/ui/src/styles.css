@@ -1691,6 +1691,15 @@ table.table {
   align-items: start;
 }
 
+/* Six short columns in half a page: the clock times and figures do not need
+   the table's usual roomy padding, and squeezing them keeps the member's name
+   readable rather than wrapping. */
+.workday-split .table th,
+.workday-split .table td {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
 @media (max-width: 1100px) {
   .workday-split {
     grid-template-columns: 1fr;

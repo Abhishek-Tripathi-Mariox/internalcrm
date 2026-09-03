@@ -10,6 +10,7 @@ import {
 import { ApiError, api } from '../api';
 import { Icon } from '../icons';
 import { Avatar } from './Avatar';
+import { DayTimeline } from './DayTimeline';
 import { Drawer } from './Drawer';
 import { TaskStatusChip, UserStatusChip } from './chips';
 
@@ -194,10 +195,23 @@ export function MemberDetailDrawer({
           </div>
 
           {today && (
-            <p className="cell-sub" style={{ marginTop: -6, marginBottom: 14 }}>
-              Started {formatRelativeDateTime(today.startedAt)} · target{' '}
-              {today.targetHours}h
-            </p>
+            <>
+              <p className="cell-sub" style={{ marginTop: -6, marginBottom: 8 }}>
+                Started {formatRelativeDateTime(today.startedAt)} · target{' '}
+                {today.targetHours}h
+                {today.pauses.length > 0 &&
+                  ` · ${today.pauses.length} break${
+                    today.pauses.length === 1 ? '' : 's'
+                  }, ${fmtHM(today.pauses.reduce((s, p) => s + p.seconds, 0))}`}
+              </p>
+              {/* The same picture they see of their own day — where the gaps
+                  fell, not just how long they added up to. */}
+              <DayTimeline
+                startedAt={today.startedAt}
+                endedAt={today.status === 'ENDED' ? today.endedAt : null}
+                pauses={today.pauses}
+              />
+            </>
           )}
 
           <div className="section-label">Details</div>

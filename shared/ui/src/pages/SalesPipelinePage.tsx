@@ -15,6 +15,7 @@ import {
   type LeadOptionsDto,
   type LeadSource,
   type Priority,
+  type TeamMemberDto,
   type UserDto,
 } from "../../../types/src/index";
 import {
@@ -556,13 +557,31 @@ export function SalesPipelinePage() {
       setOptionMembers([]);
       return;
     }
+    // A team lead hands leads out inside their own team, so their names come
+    // from /my/team — the staff directory is a manager's door, and asking it
+    // as a lead is a 403 and an empty dropdown with only themselves in it.
+    if (user?.role === "TEAM_LEAD") {
+      api
+        .get<{ items: TeamMemberDto[] }>("/my/team")
+        .then((r) =>
+          setOptionMembers([
+            // Themselves first: the common case is "I took this call".
+            ...(user ? [user] : []),
+            ...r.items.map(
+              (m) => ({ id: m.id, name: m.name, title: m.title }) as UserDto,
+            ),
+          ]),
+        )
+        .catch(() => setOptionMembers(user ? [user] : []));
+      return;
+    }
     api
       .get<{ items: UserDto[] }>(
         `/employees${isCeo ? `?departmentId=${optionsDept}` : ""}`,
       )
       .then((r) => setOptionMembers(r.items))
       .catch(() => setOptionMembers([]));
-  }, [drawer.open, optionsDept, isCeo, isEmployee]);
+  }, [drawer.open, optionsDept, isCeo, isEmployee, user]);
 
   const owners = useMemo(() => {
     const map = new Map<string, string>();
@@ -860,6 +879,11 @@ export function SalesPipelinePage() {
       } else {
         const res = await api.post<{ item: LeadDto }>("/leads", {
           ...shared,
+          // Create takes "absent", not "null", for everything optional — the
+          // shared payload above is shaped for the update route, which uses
+          // null to mean "clear it".
+          link: form.link.trim() || undefined,
+          altContact: form.altContact.trim() || undefined,
           company: form.company || undefined,
           dealTitle: form.dealTitle || undefined,
           email: form.email || undefined,
@@ -1615,7 +1639,7 @@ export function SalesPipelinePage() {
           </div>
 
           <div className="field">
-            <label htmlFor="l-link">Link</label>
+            <label htmlFor="l-link">Link (optional)</label>
             <input
               id="l-link"
               className="input"
@@ -1627,7 +1651,7 @@ export function SalesPipelinePage() {
           </div>
 
           <div className="field">
-            <label htmlFor="l-alt">Alternate contact</label>
+            <label htmlFor="l-alt">Alternate contact (optional)</label>
             <input
               id="l-alt"
               className="input"

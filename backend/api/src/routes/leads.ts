@@ -315,11 +315,13 @@ async function loadScopedLead(user: AuthUser, leadId: string, mode: 'read' | 'wr
   }
   if (user.role === 'EMPLOYEE' || user.role === 'TEAM_LEAD') {
     // Employees reach their own leads, or leads carrying a follow-up that is
-    // assigned to them; anything else behaves as missing. (Editing the lead
-    // itself still requires being its owner — the assignee guard enforces it.)
-    // A team lead reading gets the same test widened to their whole team.
-    const ids =
-      user.role === 'TEAM_LEAD' && mode === 'read' ? await teamScopeIds(user) : [user.id];
+    // assigned to them; anything else behaves as missing.
+    //
+    // A team lead gets the same test widened to their whole team, for reading
+    // and for writing alike: they hand leads out inside the team, and a lead
+    // they could give away but not correct afterwards is a cliff nobody
+    // expects. Outside the team is still not theirs.
+    const ids = user.role === 'TEAM_LEAD' ? await teamScopeIds(user) : [user.id];
     const hasAssignedFollowUp = lead.followUps.some(
       (f) => f.assignedTo && ids.includes(f.assignedTo.id),
     );
@@ -363,8 +365,16 @@ async function validateAssignee(
   assigneeId: string | null | undefined,
 ) {
   if (!assigneeId) return;
-  if ((user.role === 'EMPLOYEE' || user.role === 'TEAM_LEAD') && assigneeId !== user.id) {
+  if (user.role === 'EMPLOYEE' && assigneeId !== user.id) {
     throw forbidden('You can only assign leads to yourself.');
+  }
+  // A lead runs a team, so they hand work out inside it — the same reach they
+  // have over their team's tasks. Anyone outside it is not theirs to give to.
+  if (user.role === 'TEAM_LEAD') {
+    const scope = await teamScopeIds(user);
+    if (!scope.includes(assigneeId)) {
+      throw forbidden('You can only assign leads to yourself or your own team.');
+    }
   }
   const assignee = await prisma.user.findUnique({ where: { id: assigneeId } });
   if (!assignee) throw validationError('Assignee does not exist.');
@@ -634,8 +644,11 @@ const createSchema = z.object({
   name: z.string().trim().min(2).max(100),
   company: z.string().trim().max(100).optional(),
   dealTitle: z.string().trim().max(120).optional(),
-  link: z.string().trim().url().max(500).optional(),
-  altContact: z.string().trim().max(200).optional(),
+  // Nullable as well as optional: a form that posts every field sends null
+  // for the ones left blank, and refusing that for something optional is a
+  // 422 on an empty box.
+  link: z.string().trim().url().max(500).nullable().optional(),
+  altContact: z.string().trim().max(200).nullable().optional(),
   email: z.string().trim().toLowerCase().email().optional(),
   phone: z.string().trim().min(5).max(20),
   source: z.string().trim().min(2).max(40).optional(),
@@ -666,8 +679,11 @@ leadsRouter.post(
     // Employees and leads always own what they enter. For anyone else the
     // creator is the default owner — the common case is "I took this call" —
     // but they may hand it to someone else in the same breath.
+    // An employee always owns what they enter. Everyone else takes the
+    // creator as the default — the common case is "I took this call" — but may
+    // hand it over in the same breath, within whatever reach their role has.
     const assigneeId =
-      user.role === 'EMPLOYEE' || user.role === 'TEAM_LEAD'
+      user.role === 'EMPLOYEE'
         ? user.id
         : body.assigneeId !== undefined
           ? body.assigneeId
@@ -770,12 +786,11 @@ leadsRouter.patch(
 
     const effectiveAssigneeId =
       body.assigneeId === undefined ? lead.assigneeId : body.assigneeId;
-    if (
-      (user.role === 'EMPLOYEE' || user.role === 'TEAM_LEAD') &&
-      effectiveAssigneeId !== user.id
-    ) {
+    if (user.role === 'EMPLOYEE' && effectiveAssigneeId !== user.id) {
       throw forbidden('You can only assign leads to yourself.');
     }
+    // A lead's reach is checked once, in validateAssignee — their own team,
+    // the same set they may hand a new lead to.
     await validateAssignee(user, lead.departmentId, effectiveAssigneeId);
     await assertValidVocabulary(body.source, body.stage);
 

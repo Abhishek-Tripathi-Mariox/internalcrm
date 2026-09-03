@@ -149,9 +149,11 @@ export async function buildMemberOverview(
       select: {
         status: true,
         startedAt: true,
+        endedAt: true,
         workedSeconds: true,
         lastStartedAt: true,
         targetHours: true,
+        pauses: { orderBy: { startedAt: 'asc' as const } },
       },
     }),
     prisma.timeLog.aggregate({
@@ -208,9 +210,19 @@ export async function buildMemberOverview(
       ? {
           status: workday.status as WorkdayStatus,
           startedAt: workday.startedAt.toISOString(),
+          endedAt: workday.endedAt?.toISOString() ?? null,
           workedSeconds: worked,
           targetHours: workday.targetHours,
           bookedHours: bookedToday._sum.hours ?? 0,
+          pauses: workday.pauses.map((p) => ({
+            startedAt: p.startedAt.toISOString(),
+            endedAt: p.endedAt?.toISOString() ?? null,
+            // A break still running counts the time so far, like the worked
+            // figure beside it.
+            seconds: p.endedAt
+              ? p.seconds
+              : Math.max(0, Math.floor((Date.now() - p.startedAt.getTime()) / 1000)),
+          })),
         }
       : null,
     tasks: { open, done, overdue },

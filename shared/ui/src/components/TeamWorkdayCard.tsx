@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { TeamWorkdayResponse } from '../../../types/src/index';
 import { api } from '../api';
 import { Avatar } from './Avatar';
+import { DayTimeline } from './DayTimeline';
 import { Pagination } from './Pagination';
 import { Icon } from '../icons';
 
@@ -53,6 +54,14 @@ const EMPTY_FOR: Record<StatusFilter, string> = {
 
 export function TeamWorkdayCard() {
   const [data, setData] = useState<TeamWorkdayResponse | null>(null);
+  /**
+   * Which rows are opened out.
+   *
+   * The strip is what the person sees of their own day, so a supervisor gets
+   * the same picture of anyone's — but one per row all the time would be a
+   * wall of bars. It opens on the row you actually asked about.
+   */
+  const [open, setOpen] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState<StatusFilter | null>(null);
 
@@ -114,6 +123,10 @@ export function TeamWorkdayCard() {
         </div>
       </div>
 
+      <p className="cell-sub" style={{ margin: '0 0 8px' }}>
+        Open a row to see that day drawn out — worked stretches, breaks and all.
+      </p>
+
       {filter && (
         <div className="filter-note">
           <span>
@@ -143,6 +156,7 @@ export function TeamWorkdayCard() {
                       <th>Member</th>
                       <th>Status</th>
                       <th>Started</th>
+                      <th>Ended</th>
                       <th>Worked</th>
                       <th style={{ width: 110 }}>Target</th>
                     </tr>
@@ -153,8 +167,23 @@ export function TeamWorkdayCard() {
                       const pct = w
                         ? Math.min(100, Math.round((worked / 3600 / w.targetHours) * 100))
                         : 0;
+                      const shown = open.has(u.id);
+                      const breaks = w?.pauses ?? [];
                       return (
-                        <tr key={u.id}>
+                        <Fragment key={u.id}>
+                        <tr
+                          className={w ? 'clickable' : undefined}
+                          onClick={
+                            w
+                              ? () =>
+                                  setOpen((prev) => {
+                                    const next = new Set(prev);
+                                    if (!next.delete(u.id)) next.add(u.id);
+                                    return next;
+                                  })
+                              : undefined
+                          }
+                        >
                           <td>
                             <div className="cell-person">
                               <Avatar name={u.name} size={30} />
@@ -193,6 +222,16 @@ export function TeamWorkdayCard() {
                             )}
                           </td>
                           <td>{w ? fmtTime(w.startedAt) : <span className="muted">—</span>}</td>
+                          <td>
+                            {/* A day still running has no end yet — a dash
+                                says that, where a blank cell would read as
+                                missing data. */}
+                            {w?.endedAt ? (
+                              fmtTime(w.endedAt)
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                          </td>
                           <td style={MONO}>
                             {w ? fmtWorked(worked) : <span className="muted">—</span>}
                           </td>
@@ -214,6 +253,34 @@ export function TeamWorkdayCard() {
                             )}
                           </td>
                         </tr>
+                        {shown && w && (
+                          <tr>
+                            <td colSpan={6} style={{ paddingTop: 0 }}>
+                              <DayTimeline
+                                startedAt={w.startedAt}
+                                endedAt={w.status === 'ENDED' ? w.endedAt : null}
+                                pauses={breaks}
+                              />
+                              {breaks.length > 0 && (
+                                <div className="cell-sub">
+                                  {/* The times themselves, because "when was
+                                      the break" is the question a gap in the
+                                      strip raises. */}
+                                  Breaks:{' '}
+                                  {breaks
+                                    .map(
+                                      (b) =>
+                                        `${fmtTime(b.startedAt)}–${
+                                          b.endedAt ? fmtTime(b.endedAt) : 'now'
+                                        }`,
+                                    )
+                                    .join(', ')}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
                       );
                     })}
                   </tbody>

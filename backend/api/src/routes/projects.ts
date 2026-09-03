@@ -11,6 +11,7 @@ import { syncProjectStatus } from '../lib/statusSync';
 import { diffAuditValues } from '../lib/auditDiff';
 import { recordAudit } from '../services/audit';
 import { notify } from '../services/notify';
+import { getLeadOptions } from './leads';
 import { raiseAlert } from '../services/alert';
 
 // Project management for CEO (all departments) and managers (own department
@@ -1320,22 +1321,34 @@ projectsRouter.post(
 );
 
 /**
- * Removing a project outright.
+ * The last open stage in the pipeline's own order.
  *
- * Kept to the CEO, and refused in the two cases where deleting would destroy
- * something the app cannot put back:
+ * Where a lead goes when the project it was won from is deleted. Read from
+ * the vocabulary rather than hard-coded, so a team that renamed its stages
+ * gets one of theirs; falls back to the first stage if every one of them is
+ * terminal, which no vocabulary should be but a bad edit could make.
+ */
+async function lastOpenStage(): Promise<string> {
+  const { stages } = await getLeadOptions();
+  const open = stages.filter((s) => s !== 'WON' && s !== 'LOST');
+  return open[open.length - 1] ?? stages[0] ?? 'NEW';
+}
+
+/**
+ * Removing a project outright. The CEO's call, and always allowed.
  *
- *  - **Time has been booked against it.** Those hours are somebody's recorded
- *    day. The rows survive the delete (their project link is nulled), so the
- *    hours would still be on the timesheet with nothing to explain them.
- *  - **It came from a deal that is still Won.** A won lead with no project is
- *    the exact state `PATCH /leads/:id` refuses to create, and deleting here
- *    would create it through the back door. Move the lead out of Won first.
+ * What it takes with it, and what it deliberately does not:
  *
- * Its milestones, allocations, change requests, documents and assignments go
- * with it by cascade. Tasks do not — their project link is nullable, so they
- * would be left floating with no project and no milestone. They are the
- * project's own work, so they are removed explicitly rather than orphaned.
+ *  - Milestones, allocations, change requests, documents and assignments go
+ *    by cascade. Tasks do not — their project link is nullable, so they would
+ *    be left with no project and no milestone; they are the project's own
+ *    work, so they are removed explicitly.
+ *  - **Booked hours stay.** They are somebody's recorded day, and deleting
+ *    them would rewrite a past week's totals. Their project link is cleared,
+ *    so they read as unattributed work rather than as this project's.
+ *  - **A lead that was won from it reopens.** A won deal with nothing behind
+ *    it is the exact state `PATCH /leads/:id` refuses to create, so it is put
+ *    back into the pipeline with a line in its timeline saying why.
  */
 projectsRouter.delete(
   '/:id',
@@ -1352,33 +1365,48 @@ projectsRouter.delete(
     if (!project) throw notFound('Project not found.');
 
     const taskIds = project.tasks.map((t) => t.id);
-    const booked = await prisma.timeLog.count({
-      where: {
-        OR: [
-          { projectId: project.id },
-          ...(taskIds.length > 0 ? [{ taskId: { in: taskIds } }] : []),
-        ],
-      },
-    });
-    if (booked > 0) {
-      throw validationError(
-        `${booked} time entr${booked === 1 ? 'y has' : 'ies have'} been booked against ${
-          project.code ?? project.name
-        }. Mark it completed or on hold instead — deleting it would leave those hours on people's timesheets with nothing behind them.`,
-      );
-    }
+    const bookedWhere = {
+      OR: [
+        { projectId: project.id },
+        ...(taskIds.length > 0 ? [{ taskId: { in: taskIds } }] : []),
+      ],
+    };
+    const booked = await prisma.timeLog.count({ where: bookedWhere });
 
-    if (project.lead?.stage === 'WON') {
-      throw validationError(
-        `${project.code ?? project.name} was won from ${
-          project.lead.code ?? project.lead.name
-        }. Move that lead out of Won first — a won deal with no project is a state the pipeline does not allow.`,
-      );
-    }
+    // A deal cannot stay won with nothing behind it — that is the state the
+    // pipeline refuses to enter — so deleting the project reopens its lead
+    // rather than refusing. Parked, not lost: somebody has to decide what
+    // happens to it next, and the timeline says why it came back.
+    const reopenTo = project.lead?.stage === 'WON' ? await lastOpenStage() : null;
 
     await prisma.$transaction([
-      // Explicit, because Task.projectId is nullable and would be set to null.
+      // The hours stay. They are somebody's recorded day, and deleting them
+      // would quietly shrink a past week's booked total; only the link to a
+      // project that no longer exists goes, which is what makes them read as
+      // unattributed work rather than as this project's work.
+      prisma.timeLog.updateMany({
+        where: bookedWhere,
+        data: { projectId: null, taskId: null },
+      }),
+      // Explicit, because Task.projectId is nullable and would be set to null,
+      // leaving tasks with no project and no milestone.
       prisma.task.deleteMany({ where: { projectId: project.id } }),
+      ...(reopenTo && project.lead
+        ? [
+            prisma.lead.update({
+              where: { id: project.lead.id },
+              data: { stage: reopenTo },
+            }),
+            prisma.leadActivity.create({
+              data: {
+                leadId: project.lead.id,
+                userId: req.user!.id,
+                type: 'SYSTEM',
+                note: `Reopened — ${project.code ?? project.name} was deleted.`,
+              },
+            }),
+          ]
+        : []),
       prisma.project.delete({ where: { id: project.id } }),
     ]);
 
@@ -1396,6 +1424,10 @@ projectsRouter.delete(
         milestones: project._count.milestones,
         documents: project._count.documents,
         changeRequests: project._count.changeRequests,
+        // Kept in the trail: the hours survived the project, and somebody
+        // reading a timesheet later needs to know where they came from.
+        timeLogsDetached: booked,
+        leadReopened: reopenTo ? (project.lead?.code ?? project.lead?.name ?? null) : null,
       },
     });
 

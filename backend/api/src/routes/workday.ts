@@ -217,7 +217,13 @@ workdayRouter.get(
     // stays small — it is what the ordering is built from.
     const [total, workdays] = await Promise.all([
       prisma.user.count({ where }),
-      prisma.workday.findMany({ where: { date: todayKey(), user: where } }),
+      prisma.workday.findMany({
+        where: { date: todayKey(), user: where },
+        // The breaks come with the day: the row can be opened to see where the
+        // gaps fell, and a second round trip per member to fetch them would be
+        // a query per row on a page of ten.
+        include: { pauses: { orderBy: { startedAt: 'asc' } } },
+      }),
     ]);
 
     const statusCount = (status: string) =>

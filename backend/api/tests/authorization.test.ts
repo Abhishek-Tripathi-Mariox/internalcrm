@@ -1198,20 +1198,36 @@ describe('team lead scoping', () => {
     expect(listed).toContain(memberLead);
     expect(listed).toContain(ownLead);
 
-    // A team member's lead is readable…
+    // A team member's lead is theirs to read and to correct — they hand
+    // leads out inside the team, and one they could give away but not fix
+    // afterwards is a cliff nobody expects.
     const read = await salesTeamLead.get(`/api/leads/${memberLead}`);
     expect(read.status).toBe(200);
-    // …but not writable: it behaves as if it does not exist.
     const write = await salesTeamLead
       .patch(`/api/leads/${memberLead}`)
       .send({ stage: 'CONTACTED' });
-    expect(write.status).toBe(404);
+    expect(write.status).toBe(200);
 
-    // Their own lead is fully editable.
+    // Their own lead too, of course.
     const ownWrite = await salesTeamLead
       .patch(`/api/leads/${ownLead}`)
       .send({ stage: 'CONTACTED' });
     expect(ownWrite.status).toBe(200);
+
+    // Outside the team it is still missing: another department's manager owns
+    // leads this lead has no part in.
+    const outside = await salesManager.post('/api/leads').send({
+      name: 'Not In The Team',
+      phone: '9871200801',
+      assigneeId: ids.salesManager,
+    });
+    expect(outside.status).toBe(201);
+    expect(
+      (await salesTeamLead
+        .patch(`/api/leads/${outside.body.item.id}`)
+        .send({ stage: 'CONTACTED' })).status,
+    ).toBe(404);
+    await prisma.lead.delete({ where: { id: outside.body.item.id } });
   });
 
   it('project data is scoped: no commercial figures, no other people\'s hours', async () => {
@@ -3538,6 +3554,19 @@ describe('a lead\'s link and second contact', () => {
     });
     expect(duplicate.status).toBe(422);
 
+    // Leaving them blank is not an error: a form that posts every field sends
+    // null for an empty box, and both are optional.
+    const blank = await salesManager.post('/api/leads').send({
+      name: 'No Extras',
+      phone: '9871200705',
+      link: null,
+      altContact: null,
+    });
+    expect(blank.status).toBe(201);
+    expect(blank.body.item.link).toBeNull();
+    expect(blank.body.item.altContact).toBeNull();
+    await prisma.lead.delete({ where: { id: blank.body.item.id } });
+
     // Both are editable, and clearing means null rather than "".
     const cleared = await salesManager
       .patch(`/api/leads/${created.body.item.id}`)
@@ -4601,7 +4630,7 @@ describe('deleting a project', () => {
     expect(await prisma.projectDocument.count({ where: { projectId } })).toBe(0);
   });
 
-  it('will not delete a project with hours booked against it', async () => {
+  it('keeps the hours somebody booked, and only lets go of the project', async () => {
     const project = await techManager.post('/api/projects').send({
       name: 'Has Booked Hours',
       totalHours: 20,
@@ -4614,18 +4643,25 @@ describe('deleting a project', () => {
     await techEmployee.post('/api/workday/end').send({
       allocations: [{ projectId, hours: 0.5, description: 'kickoff' }],
     });
+    const before = await prisma.timeLog.findFirstOrThrow({ where: { projectId } });
 
-    const refused = await ceo.delete(`/api/projects/${projectId}`);
-    expect(refused.status).toBe(422);
-    // Those hours are somebody's recorded day; the message says so.
-    expect(refused.body.error.message).toContain('booked against');
-    expect(await prisma.project.findUnique({ where: { id: projectId } })).not.toBeNull();
+    expect((await ceo.delete(`/api/projects/${projectId}`)).status).toBe(204);
+    expect(await prisma.project.findUnique({ where: { id: projectId } })).toBeNull();
 
-    await prisma.timeLog.deleteMany({ where: { projectId } });
-    await prisma.project.delete({ where: { id: projectId } });
+    // The entry survives with its hours and its day intact — deleting it
+    // would have rewritten a past week's booked total. Only the link to a
+    // project that no longer exists is gone.
+    const after = await prisma.timeLog.findUniqueOrThrow({ where: { id: before.id } });
+    expect(after.hours).toBe(0.5);
+    expect(after.date).toBe(before.date);
+    expect(after.description).toBe('kickoff');
+    expect(after.projectId).toBeNull();
+    expect(after.taskId).toBeNull();
+
+    await prisma.timeLog.delete({ where: { id: after.id } });
   });
 
-  it('will not leave a won deal with nothing behind it', async () => {
+  it('reopens the deal it was won from, rather than leaving it won with nothing', async () => {
     const lead = await salesManager.post('/api/leads').send({
       name: 'Deal Behind It',
       company: 'Kestrel',
@@ -4641,21 +4677,20 @@ describe('deleting a project', () => {
     expect(project.status).toBe(201);
     const projectId = project.body.item.id;
 
-    const refused = await ceo.delete(`/api/projects/${projectId}`);
-    expect(refused.status).toBe(422);
-    expect(refused.body.error.message).toContain('out of Won');
-
-    // Reopening the deal is the way through — and that is an ordinary edit.
-    const reopened = await salesManager
-      .patch(`/api/leads/${leadId}`)
-      .send({ stage: 'PROPOSAL' });
-    expect(reopened.status).toBe(200);
     expect((await ceo.delete(`/api/projects/${projectId}`)).status).toBe(204);
 
-    // The lead survives; it simply has no project any more.
+    // The lead survives, out of Won and back in the pipeline — a won deal
+    // with nothing behind it is the one state the pipeline refuses to enter.
     const after = await salesManager.get(`/api/leads/${leadId}`);
     expect(after.status).toBe(200);
     expect(after.body.item.project).toBeNull();
+    expect(after.body.item.stage).not.toBe('WON');
+    // And its timeline says why it came back.
+    expect(
+      after.body.item.activities.some((a: { note: string | null }) =>
+        a.note?.includes('Reopened'),
+      ),
+    ).toBe(true);
 
     await prisma.lead.delete({ where: { id: leadId } });
   });
@@ -5237,6 +5272,58 @@ describe('importing a spreadsheet of leads', () => {
   });
 });
 
+describe('who a team lead can hand a lead to', () => {
+  it('is their own team, the same names the team page shows', async () => {
+    // Their own, as before.
+    const own = await techTeamLead.post('/api/leads').send({
+      name: 'Lead Owns This',
+      phone: '9871200811',
+    });
+    expect(own.status).toBe(201);
+    expect(own.body.item.assignee.id).toBe(ids.techTeamLead);
+
+    // And a member of their team, which used to be forced back to themselves.
+    const handed = await techTeamLead.post('/api/leads').send({
+      name: 'Handed To Arjun',
+      phone: '9871200812',
+      assigneeId: ids.techEmployee,
+    });
+    expect(handed.status).toBe(201);
+    expect(handed.body.item.assignee.id).toBe(ids.techEmployee);
+
+    // …and they can still correct it afterwards.
+    expect(
+      (await techTeamLead
+        .patch(`/api/leads/${handed.body.item.id}`)
+        .send({ stage: 'CONTACTED' })).status,
+    ).toBe(200);
+
+    // Somebody outside the team is not theirs to give to.
+    const outside = await techTeamLead.post('/api/leads').send({
+      name: 'Not My Team',
+      phone: '9871200813',
+      assigneeId: ids.techManager,
+    });
+    expect(outside.status).toBe(403);
+    expect(outside.body.error.message).toContain('your own team');
+
+    // An employee still owns whatever they enter: the name they send is
+    // ignored rather than refused, the way every field that is not theirs to
+    // set is treated.
+    const byEmployee = await techEmployee.post('/api/leads').send({
+      name: 'Employee Entered',
+      phone: '9871200814',
+      assigneeId: ids.techTeamLead,
+    });
+    expect(byEmployee.status).toBe(201);
+    expect(byEmployee.body.item.assignee.id).toBe(ids.techEmployee);
+
+    for (const id of [own.body.item.id, handed.body.item.id, byEmployee.body.item.id]) {
+      await prisma.lead.delete({ where: { id } });
+    }
+  });
+});
+
 describe("the day's sales report", () => {
   it('gathers the day the caller asks for, scoped to what they may see', async () => {
     const today = dayKey(new Date());
@@ -5351,6 +5438,18 @@ describe('breaks taken during a day', () => {
     expect(new Date(today.pauses[0].startedAt).getTime()).toBeLessThanOrEqual(
       new Date(today.pauses[1].startedAt).getTime(),
     );
+
+    // A supervisor sees the same day the person sees: the team view and the
+    // member overview both carry the breaks, not just the totals.
+    const teamView = await techManager.get('/api/workday/team?page=1&pageSize=100');
+    const row = teamView.body.items.find(
+      (i: { user: { id: string } }) => i.user.id === owner.id,
+    );
+    expect(row?.workday?.pauses).toHaveLength(2);
+    expect(row.workday.pauses[0].endedAt).not.toBeNull();
+    const overview = await techManager.get(`/api/employees/${owner.id}/overview`);
+    expect(overview.body.item.today.pauses).toHaveLength(2);
+    expect(overview.body.item.today.endedAt).not.toBeNull();
 
     // Signing in is recorded too, and is a different moment from starting
     // the timer.

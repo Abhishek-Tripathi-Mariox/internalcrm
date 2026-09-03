@@ -10,7 +10,8 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:clean:projects": "tsx prisma/clean-seed-projects.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.2.0",

@@ -1085,10 +1085,14 @@ export interface MemberOverviewDto {
   today: {
     status: WorkdayStatus;
     startedAt: string;
+    /** Null while the day is still open. */
+    endedAt: string | null;
     workedSeconds: number;
     targetHours: number;
     /** Hours booked against work today, which the timer does not have to match. */
     bookedHours: number;
+    /** Every break so far, oldest first. */
+    pauses: WorkdayPauseDto[];
   } | null;
   tasks: { open: number; done: number; overdue: number };
   /** Projects they are assigned to, most recent first. */
