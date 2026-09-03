@@ -1522,6 +1522,35 @@ table.table {
   flex-shrink: 0;
 }
 
+/* The last note on a lead card. Clamped to two lines with the full text on
+   hover — a long note would otherwise own the card and push the follow-up
+   date, which is the actionable part, out of sight. */
+.kc-note {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.kc-note > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.kc-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+
 /* Phone and email on a lead card, each with its copy button. The value
    truncates rather than wrapping: a long address must not push the card's
    own layout around. */
@@ -1567,6 +1596,89 @@ table.table {
   .dept-split {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---- One day drawn to scale: worked stretches, breaks, hour marks ---- */
+.day-timeline {
+  margin: 4px 0 14px;
+}
+
+.dt-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-bottom: 4px;
+}
+
+.dt-bar {
+  position: relative;
+  display: flex;
+  height: 16px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.dt-seg {
+  display: block;
+  height: 100%;
+  /* A one-minute break still has to be visible, or the strip quietly loses
+     the very gaps it exists to show. */
+  min-width: 2px;
+}
+
+.dt-work {
+  background: var(--good);
+}
+
+.dt-break {
+  background: var(--warn);
+}
+
+/* Hour marks ride above the segments rather than between them, so they line
+   up with the clock regardless of where a break happens to fall. */
+.dt-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.55);
+  pointer-events: none;
+}
+
+.dt-ticks {
+  position: relative;
+  height: 14px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.dt-ticks > span {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.dt-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-top: 4px;
+}
+
+.dt-key {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-right: 5px;
+  vertical-align: -1px;
 }
 
 /* Team Workday, split into two columns of five. Below the breakpoint they
@@ -4192,6 +4304,9 @@ table.table {
   font-size: 14px;
   line-height: 1.6;
   color: var(--ink-2);
+  /* Announcements and handover notes are written with line breaks in them;
+     collapsing those runs a paragraph and its quote into one wall. */
+  white-space: pre-wrap;
   white-space: pre-wrap;
   text-align: left;
 }

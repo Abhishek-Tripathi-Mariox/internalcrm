@@ -222,6 +222,12 @@ export interface ProjectDto {
   documents: ProjectDocumentDto[];
   taskCount: number;
   memberCount: number;
+  /**
+   * Whether the person who asked may open the full project page and change
+   * the plan. Only `/my/projects` fills it in — everywhere else the caller
+   * already had to pass that check to see the project at all.
+   */
+  canManage?: boolean;
 }
 
 export interface ProjectDocumentDto {
@@ -312,6 +318,11 @@ export interface TaskDto {
   departmentId: string;
   departmentName: string;
   assignee: { id: string; name: string } | null;
+  /**
+   * Who raised it. Set once and never writable again — an assignee changes
+   * hands, but who asked for the work is a fact about how it started.
+   */
+  createdBy: { id: string; name: string } | null;
   attachments: TaskAttachmentDto[];
   /** Last change of any kind — what "untouched for N days" is measured from. */
   updatedAt: string;
@@ -591,6 +602,17 @@ export interface LeadDto {
   name: string;
   company: string | null;
   dealTitle: string | null;
+  /** Their website, a shared doc, a profile — one link that matters. */
+  link: string | null;
+  /**
+   * A second way through to the same deal, as one line: "Priya (assistant) ·
+   * 98765 43210". Free text, because what people have varies — a name and a
+   * number, a second email, a landline with an extension.
+   *
+   * Not another lead: the one-mobile-one-lead rule is keyed on the primary
+   * number only, because this reaches a person rather than a deal.
+   */
+  altContact: string | null;
   email: string | null;
   phone: string | null;
   // Built-in keys (LeadSource/LeadStage) or manager-added custom values.
@@ -641,6 +663,20 @@ export interface WorkdayDto {
    * owner ended — there is nothing to explain about those.
    */
   autoEndReason: string | null;
+  /** Every break taken today, oldest first. Empty where none were loaded. */
+  pauses: WorkdayPauseDto[];
+}
+
+/**
+ * One break in a day: when it started, when it ended, how long it ran.
+ *
+ * `endedAt` is null while the break is still going; `seconds` then counts the
+ * time so far rather than reading zero.
+ */
+export interface WorkdayPauseDto {
+  startedAt: string;
+  endedAt: string | null;
+  seconds: number;
 }
 
 /** One end-of-day report row: employees book onto their tasks (taskId),
@@ -671,6 +707,15 @@ export interface WorkdayHistoryEntryDto {
   workedSeconds: number;
   targetHours: number;
   logs: WorkdayLogDto[];
+  /** Every break taken that day, oldest first. */
+  pauses: WorkdayPauseDto[];
+  /**
+   * When the person signed in and last signed out that day, from the audit
+   * trail. Signing in is not the same act as starting the timer — someone can
+   * be signed in for an hour before they start their day — so both are kept.
+   */
+  signedInAt: string | null;
+  signedOutAt: string | null;
   /** The end-of-day comment, when one was filed. */
   summary: string | null;
   /** Set when the system closed the day at midnight instead of its owner. */

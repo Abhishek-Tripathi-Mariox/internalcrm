@@ -266,6 +266,10 @@ export function TaskDetailDrawer({
           <dd>
             {task.assignee?.name ?? <span className="muted">Unassigned</span>}
           </dd>
+          {/* Who asked for the work. It never changes hands, unlike the
+              assignee, which is why both are worth showing. */}
+          <dt>Created by</dt>
+          <dd>{task.createdBy?.name ?? <span className="muted">—</span>}</dd>
           <dt>Allocated hours</dt>
           <dd>
             {task.allocatedHours > 0 ? (

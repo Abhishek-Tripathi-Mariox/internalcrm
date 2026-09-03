@@ -211,6 +211,14 @@ export function TeamTaskDrawer({
             </select>
           </div>
         </div>
+        {task?.createdBy && (
+          <div className="field">
+            <label>Created by</label>
+            {/* Never editable: the assignee changes hands, who asked
+                for the work does not. */}
+            <input className="input" value={task.createdBy.name} disabled />
+          </div>
+        )}
         <div className="field">
           <label htmlFor="tt-assignee">Assignee</label>
           <select

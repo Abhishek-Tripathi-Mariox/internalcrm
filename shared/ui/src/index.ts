@@ -28,6 +28,7 @@ export { PageHeader } from './components/PageHeader';
 export { Pagination, usePagination } from './components/Pagination';
 export { SearchSelect, type SearchOption } from './components/SearchSelect';
 export { StatCard } from './components/StatCard';
+export { DayTimeline } from './components/DayTimeline';
 export { TeamWorkdayCard } from './components/TeamWorkdayCard';
 export { WorkSessionCard } from './components/WorkSessionCard';
 export {
@@ -57,7 +58,6 @@ export { MyProjectsPage } from './pages/MyProjectsPage';
 export { MyTasksPage } from './pages/MyTasksPage';
 export { MyTeamPage } from './pages/MyTeamPage';
 export { MyWorkPage } from './pages/MyWorkPage';
-export { PlaceholderPage } from './pages/PlaceholderPage';
 export { ProfilePage } from './pages/ProfilePage';
 export { ProjectDetailsPage } from './pages/ProjectDetailsPage';
 export { ProjectsPage } from './pages/ProjectsPage';

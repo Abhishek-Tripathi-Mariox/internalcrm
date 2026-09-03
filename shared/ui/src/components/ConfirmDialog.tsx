@@ -5,6 +5,7 @@ export function ConfirmDialog({
   confirmLabel = 'Confirm',
   danger = false,
   busy = false,
+  disabled = false,
   onConfirm,
   onCancel,
 }: {
@@ -14,6 +15,11 @@ export function ConfirmDialog({
   confirmLabel?: string;
   danger?: boolean;
   busy?: boolean;
+  /**
+   * The action cannot be taken at all — the message says why. Separate from
+   * `busy`, which would show "Working…" for something that is not working.
+   */
+  disabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -38,7 +44,7 @@ export function ConfirmDialog({
             type="button"
             className={danger ? 'btn btn-danger' : 'btn btn-primary'}
             onClick={onConfirm}
-            disabled={busy}
+            disabled={busy || disabled}
           >
             {busy ? 'Working…' : confirmLabel}
           </button>

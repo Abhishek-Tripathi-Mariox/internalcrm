@@ -104,6 +104,8 @@ interface LeadRecord {
   name: string;
   company: string | null;
   dealTitle: string | null;
+  link: string | null;
+  altContact: string | null;
   email: string | null;
   phone: string | null;
   source: string;
@@ -179,6 +181,8 @@ function toLeadDto(lead: LeadRecord): LeadDto {
     name: lead.name,
     company: lead.company,
     dealTitle: lead.dealTitle,
+    link: lead.link,
+    altContact: lead.altContact,
     email: lead.email,
     phone: lead.phone,
     source: lead.source,
@@ -630,6 +634,8 @@ const createSchema = z.object({
   name: z.string().trim().min(2).max(100),
   company: z.string().trim().max(100).optional(),
   dealTitle: z.string().trim().max(120).optional(),
+  link: z.string().trim().url().max(500).optional(),
+  altContact: z.string().trim().max(200).optional(),
   email: z.string().trim().toLowerCase().email().optional(),
   phone: z.string().trim().min(5).max(20),
   source: z.string().trim().min(2).max(40).optional(),
@@ -681,6 +687,8 @@ leadsRouter.post(
         name: body.name,
         company: body.company ?? null,
         dealTitle: body.dealTitle ?? null,
+        link: body.link ?? null,
+        altContact: body.altContact ?? null,
         email: body.email ?? null,
         phone: body.phone,
         source: body.source ?? 'OTHER',
@@ -735,6 +743,8 @@ const updateSchema = z.object({
   name: z.string().trim().min(2).max(100).optional(),
   company: z.string().trim().max(100).nullable().optional(),
   dealTitle: z.string().trim().max(120).nullable().optional(),
+  link: z.string().trim().url().max(500).nullable().optional(),
+  altContact: z.string().trim().max(200).nullable().optional(),
   email: z.string().trim().toLowerCase().email().nullable().optional(),
   // Phone is mandatory — it can be changed but never removed.
   phone: z.string().trim().min(5).max(20).optional(),
@@ -833,6 +843,8 @@ leadsRouter.patch(
         name: body.name ?? lead.name,
         company: body.company === undefined ? lead.company : body.company,
         dealTitle: body.dealTitle === undefined ? lead.dealTitle : body.dealTitle,
+        link: body.link === undefined ? lead.link : body.link,
+        altContact: body.altContact === undefined ? lead.altContact : body.altContact,
         email: body.email === undefined ? lead.email : body.email,
         phone: body.phone ?? lead.phone,
         phoneKey,

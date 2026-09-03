@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   crApprovedHours,
   type ProjectDocumentDto,
@@ -223,13 +223,27 @@ export function MyProjectsPage() {
                       <span style={{ width: `${Math.min(100, pct)}%` }} />
                     </div>
                   </div>
-                  <div className="row" style={{ gap: 10 }}>
-                    <Tag>{p.department.name}</Tag>
-                    <span className="muted" style={{ fontSize: 13 }}>
-                      {mine} of my task{mine === 1 ? "" : "s"} · {p.memberCount}{" "}
-                      member
-                      {p.memberCount === 1 ? "" : "s"}
+                  <div className="row spread" style={{ gap: 10 }}>
+                    <span className="row" style={{ gap: 10, minWidth: 0 }}>
+                      <Tag>{p.department.name}</Tag>
+                      <span className="muted" style={{ fontSize: 13 }}>
+                        {mine} of my task{mine === 1 ? "" : "s"} ·{" "}
+                        {p.memberCount} member
+                        {p.memberCount === 1 ? "" : "s"}
+                      </span>
                     </span>
+                    {/* The server says who may: the routes behind this page
+                        refuse anyone else, and a link that 403s is worse than
+                        no link. */}
+                    {p.canManage && (
+                      <Link
+                        to={`/employee/projects/${p.id}`}
+                        className="btn btn-sm"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <Icon name="edit" size={14} /> Manage
+                      </Link>
+                    )}
                   </div>
                 </div>
               );

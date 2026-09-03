@@ -18,6 +18,7 @@ export const taskInclude = {
   milestone: { select: { id: true, name: true, hours: true } },
   department: { select: { id: true, name: true } },
   assignee: { select: { id: true, name: true } },
+  createdBy: { select: { id: true, name: true } },
   attachments: {
     orderBy: { createdAt: 'asc' as const },
     include: { uploadedBy: { select: { id: true, name: true } } },
@@ -37,6 +38,7 @@ interface TaskRecord {
   milestone: { id: string; name: string; hours: number } | null;
   department: { id: string; name: string };
   assignee: { id: string; name: string } | null;
+  createdBy: { id: string; name: string } | null;
   attachments: Array<{
     id: string;
     name: string;
@@ -65,6 +67,7 @@ export function toTaskDto(task: TaskRecord): TaskDto {
     departmentId: task.department.id,
     departmentName: task.department.name,
     assignee: task.assignee,
+    createdBy: task.createdBy,
     updatedAt: task.updatedAt.toISOString(),
     attachments: task.attachments.map((a) => ({
       id: a.id,

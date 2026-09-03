@@ -50,6 +50,12 @@ const MAX_REPORTED_HOURS_PER_DAY = 24;
  */
 const DEFAULT_TARGET_HOURS = 8;
 
+/** The server-local calendar day a moment falls on. */
+function todayKeyOf(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function todayKey(): string {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -66,6 +72,8 @@ interface WorkdayRecord {
   endedAt: Date | null;
   targetHours: number;
   autoEndReason?: string | null;
+  /** Absent where the caller did not load them — the team list does not. */
+  pauses?: Array<{ startedAt: Date; endedAt: Date | null; seconds: number }>;
 }
 
 function toDto(w: WorkdayRecord) {
@@ -81,12 +89,43 @@ function toDto(w: WorkdayRecord) {
     // Set only when the system closed the day. A day the person ended has
     // nothing to explain.
     autoEndReason: w.autoEndReason ?? null,
+    pauses: (w.pauses ?? []).map((p) => ({
+      startedAt: p.startedAt.toISOString(),
+      endedAt: p.endedAt?.toISOString() ?? null,
+      // A break still running reports the time so far; reading zero all
+      // through a break would be wrong on the one screen watching it.
+      seconds: p.endedAt
+        ? p.seconds
+        : Math.max(0, Math.floor((Date.now() - p.startedAt.getTime()) / 1000)),
+    })),
   };
 }
 
 async function todayWorkday(userId: string) {
   return prisma.workday.findUnique({
     where: { userId_date: { userId, date: todayKey() } },
+    include: { pauses: { orderBy: { startedAt: 'asc' } } },
+  });
+}
+
+/**
+ * Closes the break that is still running, if there is one.
+ *
+ * Called on resume and again when the day ends — a day that is ended straight
+ * from a break would otherwise keep a break with no end on it for good.
+ */
+async function closeOpenPause(workdayId: string, at: Date): Promise<void> {
+  const open = await prisma.workdayPause.findFirst({
+    where: { workdayId, endedAt: null },
+    orderBy: { startedAt: 'desc' },
+  });
+  if (!open) return;
+  await prisma.workdayPause.update({
+    where: { id: open.id },
+    data: {
+      endedAt: at,
+      seconds: Math.max(0, Math.floor((at.getTime() - open.startedAt.getTime()) / 1000)),
+    },
   });
 }
 
@@ -308,14 +347,22 @@ workdayRouter.post(
     if (!w) throw notFound("Workday not started yet.");
     if (w.status !== "WORKING")
       throw validationError("The timer is not running.");
-    const updated = await prisma.workday.update({
-      where: { id: w.id },
-      data: {
-        workedSeconds: accumulate(w),
-        lastStartedAt: null,
-        status: "PAUSED",
-      },
-    });
+    const now = new Date();
+    const [updated] = await prisma.$transaction([
+      prisma.workday.update({
+        where: { id: w.id },
+        data: {
+          workedSeconds: accumulate(w),
+          lastStartedAt: null,
+          status: "PAUSED",
+        },
+      }),
+      // The break itself, open until they come back. Without this row the day
+      // only ever knows how much was worked, never when the gaps were.
+      prisma.workdayPause.create({
+        data: { workdayId: w.id, startedAt: now },
+      }),
+    ]);
     res.json({ item: toDto(updated) });
   }),
 );
@@ -327,9 +374,11 @@ workdayRouter.post(
     if (!w) throw notFound("Workday not started yet.");
     if (w.status !== "PAUSED")
       throw validationError("The timer is not paused.");
+    const now = new Date();
+    await closeOpenPause(w.id, now);
     const updated = await prisma.workday.update({
       where: { id: w.id },
-      data: { status: "WORKING", lastStartedAt: new Date() },
+      data: { status: "WORKING", lastStartedAt: now },
     });
     res.json({ item: toDto(updated) });
   }),
@@ -461,6 +510,7 @@ async function buildHistory(
             project: { select: { name: true } },
           },
         },
+        pauses: { orderBy: { startedAt: "asc" } },
       },
       // Newest day first — yesterday is the thing people look for.
       orderBy: { date: "desc" },
@@ -479,6 +529,10 @@ async function buildHistory(
     userId,
     days.map((w) => w.date),
   );
+  const signInsByDate = await signInWindows(
+    userId,
+    days.map((w) => w.date),
+  );
 
   const items = days.map((w) => ({
     id: w.id,
@@ -486,7 +540,18 @@ async function buildHistory(
     status: w.status,
     startedAt: w.startedAt.toISOString(),
     endedAt: w.endedAt?.toISOString() ?? null,
+    signedInAt: signInsByDate.get(w.date)?.first ?? null,
+    signedOutAt: signInsByDate.get(w.date)?.last ?? null,
     workedSeconds: liveSeconds(w),
+    pauses: w.pauses.map((p) => ({
+      startedAt: p.startedAt.toISOString(),
+      endedAt: p.endedAt?.toISOString() ?? null,
+      // A break still running reports the time so far, the same way the
+      // worked figure does — a live break reading 0 would be wrong all day.
+      seconds: p.endedAt
+        ? p.seconds
+        : Math.max(0, Math.floor((Date.now() - p.startedAt.getTime()) / 1000)),
+    })),
     targetHours: w.targetHours,
     summary: w.summary,
     autoEndReason: w.autoEndReason ?? null,
@@ -556,6 +621,50 @@ interface LeadWorkDay {
  * day is a timer with nothing to show for it. Grouped on `occurredAt` — when
  * the contact actually happened — not on when the row was typed in.
  */
+/**
+ * The day's first sign-in and last sign-out, read from the audit trail.
+ *
+ * Signing in and starting the timer are different acts — people open the
+ * portal, read their tasks and start the day ten minutes later — so this is
+ * reported beside the timer rather than folded into it. The trail already
+ * records both; nothing new is written for it.
+ */
+async function signInWindows(
+  userId: string,
+  dates: string[],
+): Promise<Map<string, { first: string | null; last: string | null }>> {
+  const out = new Map<string, { first: string | null; last: string | null }>();
+  if (dates.length === 0) return out;
+  const sorted = [...dates].sort();
+  const [y, m, d] = sorted[0].split('-').map(Number);
+  const from = new Date(y, m - 1, d);
+  const [ly, lm, ld] = sorted[sorted.length - 1].split('-').map(Number);
+  const to = new Date(ly, lm - 1, ld + 1);
+
+  const rows = await prisma.auditLog.findMany({
+    where: {
+      userId,
+      action: { in: ['LOGIN', 'LOGOUT'] },
+      createdAt: { gte: from, lt: to },
+    },
+    select: { action: true, createdAt: true },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  for (const row of rows) {
+    const key = todayKeyOf(row.createdAt);
+    const entry = out.get(key) ?? { first: null, last: null };
+    if (row.action === 'LOGIN' && !entry.first) {
+      entry.first = row.createdAt.toISOString();
+    }
+    // Last sign-out wins: someone who signs in and out twice ended at the
+    // later one.
+    if (row.action === 'LOGOUT') entry.last = row.createdAt.toISOString();
+    out.set(key, entry);
+  }
+  return out;
+}
+
 async function leadWorkByDate(
   userId: string,
   dates: string[],
@@ -973,13 +1082,16 @@ workdayRouter.post(
       }
     }
 
+    const endedAt = new Date();
+    // Ending straight from a break closes the break at the same moment.
+    await closeOpenPause(w.id, endedAt);
     const updated = await prisma.workday.update({
       where: { id: w.id },
       data: {
         workedSeconds,
         lastStartedAt: null,
         status: "ENDED",
-        endedAt: new Date(),
+        endedAt,
         summary: body.summary?.trim() ? body.summary.trim() : null,
       },
     });

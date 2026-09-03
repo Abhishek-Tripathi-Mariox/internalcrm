@@ -95,6 +95,7 @@ export function NewProjectDrawer({
     name: '',
     clientName: '',
     techStack: '',
+    message: '',
     managerId: '',
     teamLeadId: '',
     totalHours: '',
@@ -115,6 +116,7 @@ export function NewProjectDrawer({
       name: '',
       clientName: '',
       techStack: '',
+      message: '',
       managerId: '',
       teamLeadId: '',
       totalHours: '',
@@ -272,14 +274,23 @@ export function NewProjectDrawer({
   // the same rule the documents tab applies one upload at a time.
   const docsLabelled = docs.every((d) => d.label.trim().length >= 2);
 
-  const canSubmit =
-    !saving &&
-    form.name.trim().length >= 2 &&
-    totalHours > 0 &&
-    !!delivery &&
-    !overAllocated &&
-    !anyMilestoneOver &&
-    docsLabelled;
+  /**
+   * What is still stopping the save.
+   *
+   * A greyed-out button with no reason is the worst version of a form: people
+   * hunt for the missing field, and "Total hours" lives three sections down
+   * under Timeline & Scope where nobody looks for it. The list is spelled out
+   * next to the button instead.
+   */
+  const missing: string[] = [];
+  if (form.name.trim().length < 2) missing.push('a project name');
+  if (totalHours <= 0) missing.push('the total hours estimate');
+  if (!delivery) missing.push('the delivery team (still loading)');
+  if (overAllocated) missing.push('milestone hours within the estimate');
+  if (anyMilestoneOver) missing.push('team hours within each milestone');
+  if (!docsLabelled) missing.push('a heading on every attached file');
+
+  const canSubmit = !saving && missing.length === 0;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -291,6 +302,7 @@ export function NewProjectDrawer({
         name: form.name.trim(),
         clientName: form.clientName.trim() || undefined,
         techStack: form.techStack.trim() || undefined,
+        description: form.message.trim() || undefined,
         leadId: lead?.id ?? (pickedLeadId || undefined),
         // Left out when the server decides it — a delivery manager files
         // their own project and is its manager.
@@ -338,11 +350,19 @@ export function NewProjectDrawer({
       wide
       footer={
         <>
-          <div style={{ marginRight: 'auto', alignSelf: 'center' }}>
-            <div className="muted" style={{ fontSize: 12 }}>
-              Total allocation
-            </div>
-            <strong>{allocated.toLocaleString()}h</strong>
+          <div style={{ marginRight: 'auto', alignSelf: 'center', minWidth: 0 }}>
+            {missing.length > 0 ? (
+              <span className="hint" style={{ color: 'var(--bad)' }}>
+                Still needed: {missing.join(', ')}.
+              </span>
+            ) : (
+              <>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Total allocation
+                </div>
+                <strong>{allocated.toLocaleString()}h</strong>
+              </>
+            )}
           </div>
           <button type="button" className="btn" onClick={onClose} disabled={saving}>
             Cancel
@@ -462,6 +482,24 @@ export function NewProjectDrawer({
             value={form.techStack}
             onChange={(e) => setForm({ ...form, techStack: e.target.value })}
           />
+        </div>
+        <div className="field">
+          <label htmlFor="np-message">Message for the delivery team</label>
+          <textarea
+            id="np-message"
+            className="input"
+            rows={3}
+            maxLength={500}
+            placeholder="What sales promised, what the client cares about, anything the team should know before they start."
+            value={form.message}
+            onChange={(e) => setForm({ ...form, message: e.target.value })}
+          />
+          <span className="hint">
+            {/* Says where it goes, because it goes two places: the project
+                keeps it, and the team lead is stopped by it. */}
+            Saved on the project, and sent to the team lead with the assignment
+            alert they have to acknowledge.
+          </span>
         </div>
         <div className="field">
           <label htmlFor="np-pm">Project manager</label>

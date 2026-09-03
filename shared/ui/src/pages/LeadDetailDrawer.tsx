@@ -429,6 +429,19 @@ export function LeadDetailDrawer({
               {lead.email && <CopyButton value={lead.email} label="email" />}
             </div>
           </div>
+          {lead.link && (
+            <div>
+              <div className="info-label">Link</div>
+              <div className="info-value">
+                {/* noreferrer as well as noopener: an outside site should not
+                    be told which lead was open when it was clicked. */}
+                <a href={lead.link} target="_blank" rel="noopener noreferrer">
+                  {lead.link.replace(/^https?:\/\//, '').slice(0, 40)}
+                  {lead.link.replace(/^https?:\/\//, '').length > 40 ? '…' : ''}
+                </a>
+              </div>
+            </div>
+          )}
           <div>
             <div className="info-label">Assigned to</div>
             <div className="info-value">
@@ -460,6 +473,20 @@ export function LeadDetailDrawer({
             </div>
           </div>
         </div>
+
+        {/* Only when there is one: an empty row tells nobody anything, and
+            this drawer is already long. */}
+        {lead.altContact && (
+          <div className="info-grid">
+            <div>
+              <div className="info-label">Alternate contact</div>
+              <div className="info-value row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                <span>{lead.altContact}</span>
+                <CopyButton value={lead.altContact} label="alternate contact" />
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="field" style={{ maxWidth: 240 }}>
           <label htmlFor="ld-status">Current Status</label>

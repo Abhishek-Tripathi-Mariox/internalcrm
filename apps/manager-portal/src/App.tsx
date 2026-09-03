@@ -5,7 +5,6 @@ import {
   FollowUpsPage,
   LoginPage,
   MyWorkPage,
-  PlaceholderPage,
   ProfilePage,
   ProjectDetailsPage,
   ProjectsPage,
@@ -51,7 +50,6 @@ export function App() {
       { to: '/manager/my-work', label: 'My Work', icon: 'clock' },
       { to: '/manager/reports', label: 'Reports', icon: 'chart' },
       { to: '/manager/profile', label: 'My Profile', icon: 'user' },
-      { to: '/manager/settings', label: 'Settings', icon: 'settings' },
     );
     return items;
   }, [user]);
@@ -91,17 +89,6 @@ export function App() {
         />
         <Route path="my-work" element={<MyWorkPage />} />
         <Route path="profile" element={<ProfilePage />} />
-
-        <Route
-          path="settings"
-          element={
-            <PlaceholderPage
-              title="Settings"
-              icon="settings"
-              description="Personal and department settings arrive in a later phase."
-            />
-          }
-        />
       </Route>
       <Route path="*" element={<Navigate to="/manager" replace />} />
     </Routes>

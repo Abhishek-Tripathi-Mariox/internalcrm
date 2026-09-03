@@ -44,7 +44,7 @@ Both links are set by a manager or the CEO on the Team page — never claimed by
 
 - **Backend:** Node.js, Express 4, Prisma 6 (PostgreSQL), Zod validation, JWT in an HTTP-only cookie, bcrypt password hashing, express-rate-limit on login, CORS locked to the portal origins.
 - **Frontend:** React 18, React Router 6, Vite 6. No UI framework — a hand-rolled "MarioX OS" design system (Inter, corporate blue `#2563EB`, white surfaces on `#F8F9FA`) shared via `shared/ui`.
-- **Tests:** Vitest + Supertest, 171 API-level authorization and pagination tests against an isolated `mariox_test` Postgres schema (connection details are derived from `backend/api/.env`), plus 17 unit tests over the shared CSV and sales-report helpers. `npm test` runs both.
+- **Tests:** Vitest + Supertest, 180 API-level authorization and pagination tests against an isolated `mariox_test` Postgres schema (connection details are derived from `backend/api/.env`), plus 17 unit tests over the shared CSV and sales-report helpers. `npm test` runs both.
 
 ## Getting started
 

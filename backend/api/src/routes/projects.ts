@@ -28,8 +28,17 @@ projectsRouter.use(authenticate);
  * files the work they are about to run, so both go through the same route the
  * managers use, with the same rules applied to what they send.
  */
-const manage = requireRole('SUPER_ADMIN', 'MANAGER');
-const fileProject = requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD');
+/**
+ * Browsing every project is manager and CEO work.
+ *
+ * Running one is not: the team lead delivering a project changes its plan —
+ * milestones, documents, change requests — so they reach the routes that act
+ * on a project, and `outOfReach` narrows those to the projects that are
+ * actually theirs. The list stays closed; their own live at /my/projects.
+ */
+const browse = requireRole('SUPER_ADMIN', 'MANAGER');
+const manage = requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD');
+const fileProject = manage;
 
 /**
  * The TEAM_LEAD running a project: optional, but when set must be a real lead
@@ -102,7 +111,15 @@ async function resolveDeliveryDepartment(actor: AuthUser): Promise<string> {
 async function alertNewProjectLead(
   req: Request,
   teamLeadId: string,
-  project: { id: string; name: string; code: string | null; clientName: string | null; deadline: Date | null; totalHours: number },
+  project: {
+    id: string;
+    name: string;
+    code: string | null;
+    clientName: string | null;
+    deadline: Date | null;
+    totalHours: number;
+    description: string | null;
+  },
 ): Promise<void> {
   const lead = await prisma.user.findUnique({
     where: { id: teamLeadId },
@@ -113,9 +130,15 @@ async function alertNewProjectLead(
     `${project.totalHours}h estimated.`,
     project.deadline ? `Due ${project.deadline.toISOString().slice(0, 10)}.` : null,
   ].filter(Boolean);
+  // Whoever handed it over gets the last word: their note is the part the
+  // lead actually needs, so it goes after the figures rather than being left
+  // on a page nobody opens before starting.
+  const note = project.description?.trim();
   await raiseAlert(req, [teamLeadId], {
     title: `You are running ${project.code ?? project.name}`,
-    body: `${project.name} has been assigned to you as team lead. ${parts.join(' ')}`,
+    body: `${project.name} has been assigned to you as team lead. ${parts.join(' ')}${
+      note ? `\n\n"${note}"` : ''
+    }`,
     // `?project=` rather than `/projects/:id`: a team lead reads projects in
     // the employee portal, which has a list that opens one, not a page per
     // project. The same link still lands somewhere sensible elsewhere.
@@ -125,21 +148,32 @@ async function alertNewProjectLead(
 }
 
 /**
- * Whether a MANAGER is shut out of a project.
+ * Whether this project is out of the caller's reach.
  *
- * Their own department, or one they filed themselves. Delivery work all lands
- * in the technology department now, so department alone would take a won deal
- * away from the sales manager who converted it the instant it saved.
+ * - The CEO reaches everything.
+ * - A MANAGER reaches their own department, plus anything they filed. Delivery
+ *   work all lands in the technology department now, so department alone would
+ *   take a won deal away from the sales manager who converted it the instant
+ *   it saved.
+ * - A TEAM_LEAD reaches their own department's projects, plus anything they
+ *   filed. Delivery is theirs to run, and the plan — milestones, documents,
+ *   change requests — is part of running it. Their department is the same
+ *   boundary a manager gets, one level down; a sales lead who converted a deal
+ *   keeps the project they filed even though it is delivered elsewhere.
  */
-function managerOutOfReach(
+export function outOfReach(
   actor: AuthUser,
-  project: { departmentId: string; createdById: string | null },
+  project: { departmentId: string; createdById: string | null; teamLeadId?: string | null },
 ): boolean {
-  return (
-    actor.role === 'MANAGER' &&
-    project.departmentId !== actor.departmentId &&
-    project.createdById !== actor.id
-  );
+  if (actor.role === 'SUPER_ADMIN') return false;
+  if (actor.role === 'MANAGER' || actor.role === 'TEAM_LEAD') {
+    return (
+      project.departmentId !== actor.departmentId &&
+      project.createdById !== actor.id &&
+      project.teamLeadId !== actor.id
+    );
+  }
+  return true;
 }
 
 async function resolveProjectLead(
@@ -156,7 +190,7 @@ async function resolveProjectLead(
 
 projectsRouter.get(
   '/',
-  manage,
+  browse,
   asyncHandler(async (req, res) => {
     const requestedDept =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
@@ -276,7 +310,7 @@ projectsRouter.get(
       include: projectInclude,
     });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only view projects in your own department.');
     }
     res.json({ item: toProjectDto(project) });
@@ -595,7 +629,7 @@ projectsRouter.patch(
       include: projectInclude,
     });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -752,7 +786,7 @@ projectsRouter.post(
       },
     });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -1003,12 +1037,22 @@ projectsRouter.patch(
 
     const milestone = await prisma.milestone.findUnique({
       where: { id: req.params.milestoneId },
-      include: { project: { select: { id: true, name: true, departmentId: true, createdById: true } } },
+      include: {
+        project: {
+          select: {
+            id: true,
+            name: true,
+            departmentId: true,
+            createdById: true,
+            teamLeadId: true,
+          },
+        },
+      },
     });
     if (!milestone || milestone.projectId !== req.params.id) {
       throw notFound('Milestone not found.');
     }
-    if (managerOutOfReach(actor, milestone.project)) {
+    if (outOfReach(actor, milestone.project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
     if (body.status === 'COMPLETED' && milestone.status === 'NOT_STARTED') {
@@ -1202,7 +1246,7 @@ projectsRouter.post(
       },
     });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -1275,6 +1319,90 @@ projectsRouter.post(
   }),
 );
 
+/**
+ * Removing a project outright.
+ *
+ * Kept to the CEO, and refused in the two cases where deleting would destroy
+ * something the app cannot put back:
+ *
+ *  - **Time has been booked against it.** Those hours are somebody's recorded
+ *    day. The rows survive the delete (their project link is nulled), so the
+ *    hours would still be on the timesheet with nothing to explain them.
+ *  - **It came from a deal that is still Won.** A won lead with no project is
+ *    the exact state `PATCH /leads/:id` refuses to create, and deleting here
+ *    would create it through the back door. Move the lead out of Won first.
+ *
+ * Its milestones, allocations, change requests, documents and assignments go
+ * with it by cascade. Tasks do not — their project link is nullable, so they
+ * would be left floating with no project and no milestone. They are the
+ * project's own work, so they are removed explicitly rather than orphaned.
+ */
+projectsRouter.delete(
+  '/:id',
+  requireRole('SUPER_ADMIN'),
+  asyncHandler(async (req, res) => {
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      include: {
+        lead: { select: { id: true, code: true, name: true, stage: true } },
+        tasks: { select: { id: true } },
+        _count: { select: { milestones: true, documents: true, changeRequests: true } },
+      },
+    });
+    if (!project) throw notFound('Project not found.');
+
+    const taskIds = project.tasks.map((t) => t.id);
+    const booked = await prisma.timeLog.count({
+      where: {
+        OR: [
+          { projectId: project.id },
+          ...(taskIds.length > 0 ? [{ taskId: { in: taskIds } }] : []),
+        ],
+      },
+    });
+    if (booked > 0) {
+      throw validationError(
+        `${booked} time entr${booked === 1 ? 'y has' : 'ies have'} been booked against ${
+          project.code ?? project.name
+        }. Mark it completed or on hold instead — deleting it would leave those hours on people's timesheets with nothing behind them.`,
+      );
+    }
+
+    if (project.lead?.stage === 'WON') {
+      throw validationError(
+        `${project.code ?? project.name} was won from ${
+          project.lead.code ?? project.lead.name
+        }. Move that lead out of Won first — a won deal with no project is a state the pipeline does not allow.`,
+      );
+    }
+
+    await prisma.$transaction([
+      // Explicit, because Task.projectId is nullable and would be set to null.
+      prisma.task.deleteMany({ where: { projectId: project.id } }),
+      prisma.project.delete({ where: { id: project.id } }),
+    ]);
+
+    await recordAudit(req, {
+      action: 'DELETE',
+      entityType: 'Project',
+      entityId: project.id,
+      entityLabel: `${project.name} (${project.code ?? 'no code'})`,
+      departmentId: project.departmentId,
+      oldValue: {
+        name: project.name,
+        client: project.clientName,
+        totalHours: project.totalHours,
+        tasks: taskIds.length,
+        milestones: project._count.milestones,
+        documents: project._count.documents,
+        changeRequests: project._count.changeRequests,
+      },
+    });
+
+    res.status(204).end();
+  }),
+);
+
 const documentSchema = z.object({
   name: z.string().trim().min(1).max(200),
   url: z.string().regex(ATTACHMENT_RE).max(15_000_000),
@@ -1292,7 +1420,7 @@ projectsRouter.post(
 
     const project = await prisma.project.findUnique({ where: { id: req.params.id } });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -1356,11 +1484,19 @@ projectsRouter.patch(
     const doc = await prisma.projectDocument.findUnique({
       where: { id: req.params.docId },
       include: {
-        project: { select: { id: true, name: true, departmentId: true, createdById: true } },
+        project: {
+          select: {
+            id: true,
+            name: true,
+            departmentId: true,
+            createdById: true,
+            teamLeadId: true,
+          },
+        },
       },
     });
     if (!doc || doc.projectId !== req.params.id) throw notFound('Document not found.');
-    if (managerOutOfReach(actor, doc.project)) {
+    if (outOfReach(actor, doc.project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -1403,10 +1539,20 @@ projectsRouter.delete(
     const actor = req.user!;
     const doc = await prisma.projectDocument.findUnique({
       where: { id: req.params.docId },
-      include: { project: { select: { id: true, name: true, departmentId: true, createdById: true } } },
+      include: {
+        project: {
+          select: {
+            id: true,
+            name: true,
+            departmentId: true,
+            createdById: true,
+            teamLeadId: true,
+          },
+        },
+      },
     });
     if (!doc || doc.projectId !== req.params.id) throw notFound('Document not found.');
-    if (managerOutOfReach(actor, doc.project)) {
+    if (outOfReach(actor, doc.project)) {
       throw forbidden('You can only manage projects in your own department.');
     }
 
@@ -1447,10 +1593,17 @@ projectsRouter.get(
     const actor = req.user!;
     const project = await prisma.project.findUnique({
       where: { id: req.params.id },
-      select: { id: true, departmentId: true, createdById: true, usedHours: true, totalHours: true },
+      select: {
+        id: true,
+        departmentId: true,
+        createdById: true,
+        teamLeadId: true,
+        usedHours: true,
+        totalHours: true,
+      },
     });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only view projects in your own department.');
     }
 
@@ -1593,6 +1746,7 @@ projectsRouter.get(
         id: true,
         departmentId: true,
         createdById: true,
+        teamLeadId: true,
         tasks: { select: { id: true } },
         milestones: { select: { id: true } },
         changeRequests: { select: { id: true } },
@@ -1600,7 +1754,7 @@ projectsRouter.get(
       },
     });
     if (!project) throw notFound('Project not found.');
-    if (managerOutOfReach(actor, project)) {
+    if (outOfReach(actor, project)) {
       throw forbidden('You can only view projects in your own department.');
     }
 

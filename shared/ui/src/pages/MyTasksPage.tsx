@@ -62,20 +62,28 @@ export function MyTasksPage() {
   // A team lead works out of this page too, and can hand work to their team
   // and shape the vocabulary — an employee can do neither.
   const isLead = user?.role === "TEAM_LEAD";
+  /**
+   * Only a lead raises work for other people, so only a lead has a second
+   * pile to look at. An employee's tasks are all assigned to them.
+   */
+  const [createdByMe, setCreatedByMe] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
 
   const load = async () => {
     setError(null);
     try {
+      // Work I hold, or work I handed out — never both at once, because a
+      // board mixing the two answers neither question.
+      const scope = createdByMe ? "&scope=created" : "";
       if (view === "list") {
         const res = await api.get<Paginated<TaskDto>>(
-          `/my/tasks?page=${page}&pageSize=${PAGE_SIZE}`,
+          `/my/tasks?page=${page}&pageSize=${PAGE_SIZE}${scope}`,
         );
         setTasks(res.items);
         setTotal(res.total);
       } else {
-        const res = await api.get<{ items: TaskDto[] }>("/my/tasks");
+        const res = await api.get<{ items: TaskDto[] }>(`/my/tasks?a=1${scope}`);
         setTasks(res.items);
         setTotal(res.items.length);
       }
@@ -89,7 +97,7 @@ export function MyTasksPage() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, page]);
+  }, [view, page, createdByMe]);
 
   // Global search links here with ?task=<id>; open that record, then drop
   // the param so a refresh does not reopen it.
@@ -159,11 +167,40 @@ export function MyTasksPage() {
     <>
       <PageHeader
         title="My Tasks"
-        subtitle="Tasks assigned to you. Drag a card to move it, or open one for the full brief."
+        subtitle={
+          createdByMe
+            ? "Work you raised, whoever is holding it now."
+            : "Tasks assigned to you. Drag a card to move it, or open one for the full brief."
+        }
         actions={
           <>
             {isLead && (
               <>
+                {/* Two piles, one at a time: what I hold, and what I handed
+                    out. A lead who raised a task keeps finding it even after
+                    it moves to somebody outside their team. */}
+                <div className="view-toggle" role="tablist" aria-label="Which tasks">
+                  <button
+                    type="button"
+                    className={!createdByMe ? "active" : ""}
+                    onClick={() => {
+                      setCreatedByMe(false);
+                      setPage(1);
+                    }}
+                  >
+                    Assigned to me
+                  </button>
+                  <button
+                    type="button"
+                    className={createdByMe ? "active" : ""}
+                    onClick={() => {
+                      setCreatedByMe(true);
+                      setPage(1);
+                    }}
+                  >
+                    Created by me
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="btn"

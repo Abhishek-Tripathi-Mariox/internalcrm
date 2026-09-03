@@ -32,6 +32,30 @@ const ASSIGNABLE_ROLES = ['MANAGER', 'TEAM_LEAD', 'EMPLOYEE'] as const;
 type AssignableRole = (typeof ASSIGNABLE_ROLES)[number];
 
 /**
+ * Roles the CEO may hand out, their own included.
+ *
+ * A super admin belongs to no department and reports to nobody — the company
+ * is their scope — so the fields that place everyone else are simply not
+ * theirs. Only a super admin can create one: the top of the hierarchy is not
+ * something a manager grants.
+ */
+const CREATABLE_ROLES = ['SUPER_ADMIN', ...ASSIGNABLE_ROLES] as const;
+type CreatableRole = (typeof CREATABLE_ROLES)[number];
+
+/**
+ * Whether this person is hidden from the caller.
+ *
+ * A super admin is invisible to managers — they are not part of any
+ * department's staff — but not to another super admin, who can create them
+ * and therefore has to be able to find, edit and remove them. It reads as
+ * missing rather than forbidden: an id should not reveal that an account
+ * exists.
+ */
+function hiddenFrom(actor: { role: string }, target: { role: string }): boolean {
+  return target.role === 'SUPER_ADMIN' && actor.role !== 'SUPER_ADMIN';
+}
+
+/**
  * Validates the team leads an employee is being placed under: each must exist,
  * must actually be a TEAM_LEAD, and must sit in the same department. A member
  * may report to several — every one of them sees that member's whole workload.
@@ -93,8 +117,10 @@ employeesRouter.get(
     const requestedDept =
       typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined;
     const roleFilter = typeof req.query.role === 'string' ? req.query.role : undefined;
-    if (roleFilter && !ASSIGNABLE_ROLES.includes(roleFilter as AssignableRole)) {
-      throw validationError('role filter must be MANAGER, TEAM_LEAD or EMPLOYEE.');
+    const allowedFilters: readonly string[] =
+      user.role === 'SUPER_ADMIN' ? CREATABLE_ROLES : ASSIGNABLE_ROLES;
+    if (roleFilter && !allowedFilters.includes(roleFilter)) {
+      throw validationError(`role filter must be one of: ${allowedFilters.join(', ')}.`);
     }
 
     const departmentId = resolveDepartmentScope(user, requestedDept);
@@ -121,7 +147,14 @@ employeesRouter.get(
     if (search) and.push(search);
 
     const where = {
-      role: roleFilter ?? { in: [...ASSIGNABLE_ROLES] },
+      // A super admin can create one, so a super admin can see one — an
+      // account nobody can find afterwards is an account nobody can manage.
+      // Managers still see only the people they place.
+      role:
+        roleFilter ??
+        (user.role === 'SUPER_ADMIN'
+          ? { in: [...CREATABLE_ROLES] }
+          : { in: [...ASSIGNABLE_ROLES] }),
       ...(departmentId ? { departmentId } : {}),
       ...(status ? { status } : {}),
       ...(title ? { title: { equals: title, mode: 'insensitive' as const } } : {}),
@@ -152,7 +185,7 @@ employeesRouter.get(
       where: { id: req.params.id },
       include: userInclude,
     });
-    if (!target || target.role === 'SUPER_ADMIN') throw notFound('User not found.');
+    if (!target || hiddenFrom(user, target)) throw notFound('User not found.');
     if (user.role === 'MANAGER' && target.departmentId !== user.departmentId) {
       throw forbidden('You can only access members of your own department.');
     }
@@ -174,7 +207,7 @@ employeesRouter.get(
       where: { id: req.params.id },
       include: userInclude,
     });
-    if (!target || target.role === 'SUPER_ADMIN') throw notFound('User not found.');
+    if (!target || hiddenFrom(actor, target)) throw notFound('User not found.');
     if (actor.role === 'MANAGER' && target.departmentId !== actor.departmentId) {
       throw forbidden('You can only access members of your own department.');
     }
@@ -189,7 +222,7 @@ const createSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   password: z.string().min(8).max(100).optional(),
   title: z.string().trim().max(80).optional(),
-  role: z.enum(ASSIGNABLE_ROLES).optional(),
+  role: z.enum(CREATABLE_ROLES).optional(),
   departmentId: z.string().optional(),
   teamLeadIds: z.array(z.string()).max(10).optional(),
   managerId: z.string().nullable().optional(),
@@ -208,16 +241,25 @@ employeesRouter.post(
     const actor = req.user!;
     const body = parseBody(createSchema, req.body);
 
-    let role: AssignableRole;
-    let departmentId: string;
+    let role: CreatableRole;
+    // Null only for a super admin, who sits outside every department.
+    let departmentId: string | null;
     // A lead adds people to their own team, and that is the whole of it: an
     // employee, in their department, reporting to them. None of the three is
     // read from the body, so an old or hand-rolled client cannot widen it.
     const asLead = actor.role === 'TEAM_LEAD';
     if (actor.role === 'SUPER_ADMIN') {
       role = body.role ?? 'EMPLOYEE';
-      if (!body.departmentId) throw validationError('departmentId is required.');
-      departmentId = body.departmentId;
+      if (role === 'SUPER_ADMIN') {
+        // The company is their department; a department here would be a
+        // scope that means nothing for them.
+        departmentId = null;
+      } else {
+        if (!body.departmentId) throw validationError('departmentId is required.');
+        departmentId = body.departmentId;
+      }
+    } else if (body.role === 'SUPER_ADMIN') {
+      throw forbidden('Only a super admin can create another super admin.');
     } else if (asLead) {
       if (body.role && body.role !== 'EMPLOYEE') {
         throw forbidden('A team lead can only add employees.');
@@ -238,25 +280,35 @@ employeesRouter.post(
       departmentId = resolveDepartmentScope(actor)!;
     }
 
-    const department = await prisma.department.findUnique({ where: { id: departmentId } });
-    if (!department) throw validationError('Department does not exist.');
+    const department = departmentId
+      ? await prisma.department.findUnique({ where: { id: departmentId } })
+      : null;
+    if (departmentId && !department) throw validationError('Department does not exist.');
 
     const existing = await prisma.user.findUnique({ where: { email: body.email } });
     if (existing) throw validationError('A user with this email already exists.');
 
-    const teamLeadIds = await resolveTeamLeadIds(
-      // A lead's new joiner reports to that lead — the field is not a choice
-      // they get to make about somebody else's team.
-      asLead ? [actor.id] : body.teamLeadIds,
-      role,
-      departmentId,
-    );
+    // A super admin reports to nobody and leads nobody: both helpers clear
+    // their links for any role but EMPLOYEE / TEAM_LEAD anyway, and neither
+    // has a department to check them against.
+    const placed = role === 'SUPER_ADMIN' ? null : { role, departmentId: departmentId! };
+    const teamLeadIds = placed
+      ? await resolveTeamLeadIds(
+          // A lead's new joiner reports to that lead — the field is not a
+          // choice they get to make about somebody else's team.
+          asLead ? [actor.id] : body.teamLeadIds,
+          placed.role,
+          placed.departmentId,
+        )
+      : [];
     // A manager creating a team lead defaults that lead to themselves.
-    const managerId = await resolveManagerId(
-      asLead ? null : (body.managerId ?? (actor.role === 'MANAGER' ? actor.id : null)),
-      role,
-      departmentId,
-    );
+    const managerId = placed
+      ? await resolveManagerId(
+          asLead ? null : (body.managerId ?? (actor.role === 'MANAGER' ? actor.id : null)),
+          placed.role,
+          placed.departmentId,
+        )
+      : null;
 
     const passwordHash = await bcrypt.hash(body.password ?? 'Welcome123!', 10);
     const created = await prisma.user.create({
@@ -292,7 +344,7 @@ employeesRouter.post(
         email: created.email,
         role: created.role,
         title: created.title,
-        department: department.name,
+        department: department?.name ?? null,
         teamLeads: created.teamLeadLinks.map((t) => t.lead.name).join(', ') || null,
         manager: created.manager?.name ?? null,
       },
@@ -328,7 +380,7 @@ employeesRouter.patch(
       where: { id: req.params.id },
       include: userInclude,
     });
-    if (!target || target.role === 'SUPER_ADMIN') throw notFound('User not found.');
+    if (!target || hiddenFrom(actor, target)) throw notFound('User not found.');
 
     if (actor.role === 'MANAGER') {
       if (target.departmentId !== actor.departmentId) {
@@ -476,8 +528,16 @@ employeesRouter.delete(
       where: { id: req.params.id },
       include: userInclude,
     });
-    if (!target || target.role === 'SUPER_ADMIN') throw notFound('User not found.');
+    if (!target || hiddenFrom(actor, target)) throw notFound('User not found.');
     if (target.id === actor.id) throw validationError('You cannot delete your own account.');
+    if (target.role === 'SUPER_ADMIN') {
+      // Removing the last one locks everybody out of the company's own
+      // administration, and nothing left in the app could put it back.
+      const remaining = await prisma.user.count({ where: { role: 'SUPER_ADMIN' } });
+      if (remaining <= 1) {
+        throw validationError('This is the only super admin — the company would have none.');
+      }
+    }
 
     await prisma.user.delete({ where: { id: target.id } });
     await recordAudit(req, {

@@ -67,6 +67,7 @@ model User {
   managedProjects         Project[]               @relation("ProjectManager")
   ledProjects             Project[]               @relation("ProjectTeamLead")
   createdProjects         Project[]               @relation("ProjectCreator")
+  createdTasks            Task[]                  @relation("TaskCreator")
   headedDepartments       Department[]            @relation("DepartmentHead")
   milestoneAllocations    MilestoneAllocation[]
   requestedChanges        ChangeRequest[]         @relation("CrRequestedBy")
@@ -259,6 +260,12 @@ model Task {
   projectId      String?
   milestoneId    String?
   assigneeId     String?
+  /**
+   * Who raised it. Set once and never writable again — an assignee changes
+   * hands, but who asked for the work is a fact about how it started, and the
+   * person who raised it is the one who can still find it afterwards.
+   */
+  createdById    String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -266,12 +273,14 @@ model Task {
   project     Project?         @relation(fields: [projectId], references: [id], onDelete: SetNull)
   milestone   Milestone?       @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
   assignee    User?            @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  createdBy   User?            @relation("TaskCreator", fields: [createdById], references: [id], onDelete: SetNull)
   attachments TaskAttachment[]
   timeLogs    TimeLog[]
 
   @@index([departmentId])
   @@index([assigneeId])
   @@index([milestoneId])
+  @@index([createdById])
   @@index([status])
 }
 
@@ -301,10 +310,35 @@ model Workday {
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
-  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   timeLogs TimeLog[]
+  pauses   WorkdayPause[]
 
   @@unique([userId, date])
+}
+
+/**
+ * One break in a day: when it started, when it ended, and how long it ran.
+ *
+ * The timer already folds paused time out of `workedSeconds`, but that only
+ * ever said how much was worked — never how many breaks were taken or when.
+ * "Kab se kab tak" is a question about the periods themselves, so the periods
+ * are recorded rather than inferred from a total that has already lost them.
+ *
+ * `endedAt` is null while the break is still running; there is at most one
+ * such row per workday, and it is closed on resume or when the day ends.
+ */
+model WorkdayPause {
+  id        String    @id @default(cuid())
+  workdayId String
+  startedAt DateTime
+  endedAt   DateTime?
+  /** Filled in when the break closes, so a total needs no arithmetic. */
+  seconds   Int       @default(0)
+
+  workday Workday @relation(fields: [workdayId], references: [id], onDelete: Cascade)
+
+  @@index([workdayId])
 }
 
 // End-of-day report rows: hours a user booked against tasks. Project
@@ -359,6 +393,20 @@ model Lead {
   // and "9810011111" are recognised as the same person. One mobile, one lead.
   phoneKey        String?
   dealTitle       String? // e.g. "Enterprise SaaS License"
+  /** Their website, a shared doc, a LinkedIn profile — one link that matters. */
+  link            String?
+  /**
+   * A second way through, as one line: "Priya (assistant) · 98765 43210".
+   *
+   * Free text rather than parsed fields. What people actually have varies —
+   * a name and a number, a second email, a landline with an extension — and
+   * three boxes force every one of those into a shape it does not fit.
+   *
+   * Deliberately not a second lead either: the one-mobile-one-lead rule is
+   * keyed on the primary number only, because this reaches a person, not
+   * another deal.
+   */
+  altContact      String?
   source          String    @default("OTHER") // default keys or custom LeadOption values
   stage           String    @default("NEW") // default keys or custom LeadOption values; WON/LOST are terminal
   priority        String    @default("MEDIUM") // LOW | MEDIUM | HIGH | CRITICAL

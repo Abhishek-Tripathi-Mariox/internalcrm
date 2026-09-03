@@ -139,6 +139,8 @@ export function TasksPage() {
   const [priorityFilter, setPriorityFilter] = useState<"" | Priority>("");
   const [dueFilter, setDueFilter] = useState<DueRange>("");
   const [myTasks, setMyTasks] = useState(false);
+  /** Work this person raised, whoever ended up holding it. */
+  const [raisedByMe, setRaisedByMe] = useState(false);
   const [unassigned, setUnassigned] = useState(false);
   // Open work nobody has moved in a fortnight — what the dashboard's
   // "Untouched 14d+" tile links to.
@@ -263,6 +265,7 @@ export function TasksPage() {
       if (deptFilter && t.departmentId !== deptFilter) return false;
       if (projectFilter && t.projectId !== projectFilter) return false;
       if (myTasks && t.assignee?.id !== user?.id) return false;
+      if (raisedByMe && t.createdBy?.id !== user?.id) return false;
       if (unassigned && t.assignee) return false;
       if (assigneeFilter && t.assignee?.id !== assigneeFilter) return false;
       if (priorityFilter && t.priority !== priorityFilter) return false;
@@ -287,6 +290,7 @@ export function TasksPage() {
     priorityFilter,
     dueFilter,
     myTasks,
+    raisedByMe,
     unassigned,
     stale,
     user?.id,
@@ -325,7 +329,7 @@ export function TasksPage() {
   const listPage = usePagination(
     tableRows,
     PAGE_SIZE,
-    `${search}|${statusFilter}|${deptFilter}|${projectFilter}|${assigneeFilter}|${priorityFilter}|${dueFilter}|${myTasks}|${unassigned}|${view}`,
+    `${search}|${statusFilter}|${deptFilter}|${projectFilter}|${assigneeFilter}|${priorityFilter}|${dueFilter}|${myTasks}|${raisedByMe}|${unassigned}|${view}`,
   );
 
   const stats = useMemo(() => {
@@ -721,12 +725,28 @@ export function TasksPage() {
           aria-pressed={myTasks}
           onClick={() => {
             setMyTasks((v) => !v);
+            setRaisedByMe(false);
             setUnassigned(false);
             setAssigneeFilter("");
           }}
         >
           <Icon name="user" size={15} />{" "}
           {view === "bugs" ? "My Bugs" : "My Tasks"}
+        </button>
+        {/* What I raised, not what I hold — the two rarely overlap, and after
+            a task is reassigned this is the only way back to it. */}
+        <button
+          type="button"
+          className={`btn${raisedByMe ? " btn-primary" : ""}`}
+          aria-pressed={raisedByMe}
+          onClick={() => {
+            setRaisedByMe((v) => !v);
+            setMyTasks(false);
+            setUnassigned(false);
+            setAssigneeFilter("");
+          }}
+        >
+          <Icon name="plus" size={15} /> Created by me
         </button>
         <button
           type="button"

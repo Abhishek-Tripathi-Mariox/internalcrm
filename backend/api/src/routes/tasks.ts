@@ -14,7 +14,28 @@ import { notify } from '../services/notify';
 // Task management for CEO (all departments) and managers (own department
 // only). Employees work through /api/my/tasks.
 export const tasksRouter = Router();
-tasksRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER'));
+/**
+ * Task management, for the people who hand work out.
+ *
+ * A team lead is one of them: they run their department's projects, and a
+ * project page whose task board they cannot read is half a page. Every
+ * handler below narrows them to their own department — the same boundary a
+ * manager gets, and the same one the projects routes apply.
+ */
+tasksRouter.use(authenticate, requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD'));
+
+/**
+ * Whether this task sits outside the caller's department.
+ *
+ * The CEO has no department and reaches everything; everyone else who gets
+ * this far is bounded by theirs.
+ */
+function outOfDepartment(
+  actor: { role: string; departmentId: string | null },
+  task: { departmentId: string },
+): boolean {
+  return actor.role !== 'SUPER_ADMIN' && task.departmentId !== actor.departmentId;
+}
 
 /**
  * Ensures the task's references are consistent: the project belongs to the
@@ -104,6 +125,8 @@ tasksRouter.get(
     const assigneeId = str('assigneeId');
     const due = str('due');
     const unassigned = req.query.unassigned === 'true';
+    // The work this person raised, whoever ended up holding it.
+    const createdByMe = req.query.createdBy === 'me';
 
     if (status && !ALL_TASK_STATUSES.includes(status as never)) {
       throw validationError('Unknown status filter.');
@@ -148,6 +171,7 @@ tasksRouter.get(
       ...(status ? { status } : {}),
       ...(priority ? { priority } : {}),
       ...(unassigned ? { assigneeId: null } : assigneeId ? { assigneeId } : {}),
+      ...(createdByMe ? { createdById: req.user!.id } : {}),
       ...(and.length > 0 ? { AND: and } : {}),
     };
 
@@ -218,6 +242,7 @@ tasksRouter.post(
         projectId: body.projectId,
         milestoneId: body.milestoneId,
         assigneeId: body.assigneeId ?? null,
+        createdById: actor.id,
         allocatedHours: body.allocatedHours ?? 0,
         dueDate: body.dueDate ? startOfDay(body.dueDate) : null,
       },
@@ -320,7 +345,7 @@ tasksRouter.patch(
       include: taskInclude,
     });
     if (!task) throw notFound('Task not found.');
-    if (actor.role === 'MANAGER' && task.departmentId !== actor.departmentId) {
+    if (outOfDepartment(actor, task)) {
       throw forbidden('You can only manage tasks in your own department.');
     }
 
@@ -477,7 +502,7 @@ tasksRouter.post(
 
     const task = await prisma.task.findUnique({ where: { id: req.params.id } });
     if (!task) throw notFound('Task not found.');
-    if (actor.role === 'MANAGER' && task.departmentId !== actor.departmentId) {
+    if (outOfDepartment(actor, task)) {
       throw forbidden('You can only manage tasks in your own department.');
     }
 
@@ -524,7 +549,7 @@ tasksRouter.patch(
       include: { task: { select: { id: true, title: true, departmentId: true } } },
     });
     if (!att || att.taskId !== req.params.id) throw notFound('Attachment not found.');
-    if (actor.role === 'MANAGER' && att.task.departmentId !== actor.departmentId) {
+    if (outOfDepartment(actor, att.task)) {
       throw forbidden('You can only manage tasks in your own department.');
     }
     if (!att.url && !body.note) {
@@ -562,7 +587,7 @@ tasksRouter.delete(
       include: { task: { select: { id: true, title: true, departmentId: true } } },
     });
     if (!att || att.taskId !== req.params.id) throw notFound('Attachment not found.');
-    if (actor.role === 'MANAGER' && att.task.departmentId !== actor.departmentId) {
+    if (outOfDepartment(actor, att.task)) {
       throw forbidden('You can only manage tasks in your own department.');
     }
 
@@ -593,7 +618,7 @@ tasksRouter.delete(
       include: taskInclude,
     });
     if (!task) throw notFound('Task not found.');
-    if (actor.role === 'MANAGER' && task.departmentId !== actor.departmentId) {
+    if (outOfDepartment(actor, task)) {
       throw forbidden('You can only manage tasks in your own department.');
     }
 

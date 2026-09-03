@@ -5,7 +5,6 @@ import {
   FollowUpsPage,
   LoginPage,
   AnnouncementsPage,
-  PlaceholderPage,
   ProfilePage,
   ProjectDetailsPage,
   ProjectsPage,
@@ -34,6 +33,7 @@ const NAV: NavEntry[] = [
   },
 
   { to: '/ceo/managers', label: 'Managers', icon: 'user' },
+  { to: '/ceo/super-admins', label: 'Super Admins', icon: 'shield' },
   { to: '/ceo/projects', label: 'Projects', icon: 'briefcase' },
   { to: '/ceo/tasks', label: 'Tasks', icon: 'tasks' },
   { to: '/ceo/employees', label: 'Teams', icon: 'users' },
@@ -41,7 +41,6 @@ const NAV: NavEntry[] = [
   { to: '/ceo/announcements', label: 'Announcements', icon: 'bell' },
   { to: '/ceo/audit-logs', label: 'Audit Logs', icon: 'shield' },
   { to: '/ceo/profile', label: 'My Profile', icon: 'user' },
-  { to: '/ceo/settings', label: 'Settings', icon: 'settings' },
 ];
 
 export function App() {
@@ -80,6 +79,21 @@ export function App() {
           }
         />
 
+        {/* Its own page rather than a role in the Teams form: a super admin
+            has no department and no reporting line, so every column and
+            filter that page is built around means nothing for them. */}
+        <Route
+          path="super-admins"
+          element={
+            <TeamPage
+              mode="ceo"
+              fixedRole="SUPER_ADMIN"
+              title="Super Admins"
+              subtitle="Full access to every department. They belong to none."
+            />
+          }
+        />
+
         <Route path="employees" element={<TeamPage mode="ceo" />} />
 
         <Route path="projects" element={<ProjectsPage />} />
@@ -97,17 +111,6 @@ export function App() {
 
         <Route path="announcements" element={<AnnouncementsPage />} />
         <Route path="profile" element={<ProfilePage />} />
-
-        <Route
-          path="settings"
-          element={
-            <PlaceholderPage
-              title="Settings"
-              icon="settings"
-              description="Organization settings, roles and permissions management arrive in a later phase."
-            />
-          }
-        />
       </Route>
 
       <Route path="*" element={<Navigate to="/ceo" replace />} />

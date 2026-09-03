@@ -7,6 +7,7 @@ import type {
 import { api, ApiError } from '../api';
 import { formatDate } from '../../../utils/src/index';
 import { Avatar } from '../components/Avatar';
+import { DayTimeline } from '../components/DayTimeline';
 import { Drawer } from '../components/Drawer';
 import { Tag } from '../components/chips';
 import { PageHeader } from '../components/PageHeader';
@@ -25,6 +26,10 @@ function keyOf(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+/** Clock time, for the sign-in and sign-out stamps on a day. */
+const fmtClock = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
 /** [from, to] (inclusive, YYYY-MM-DD). Week runs Monday–Sunday. */
 function boundsFor(range: Exclude<RangeKey, 'range'>): [string, string] {
@@ -382,13 +387,26 @@ export function WorkReportPage() {
                 const booked = d.logs.reduce((s, l) => s + l.hours, 0);
                 return (
                   <div key={d.id} className="milestone-card" style={{ marginTop: 10 }}>
-                    <div className="row spread" style={{ marginBottom: d.logs.length ? 8 : 0 }}>
+                    <div className="row spread" style={{ marginBottom: 8 }}>
                       <strong>{formatDate(`${d.date}T00:00`)}</strong>
                       <span className="muted" style={{ fontSize: 12.5 }}>
+                        {d.signedInAt && `in ${fmtClock(d.signedInAt)} · `}
                         worked {fmtHours(d.workedSeconds)}
+                        {d.pauses.length > 0 &&
+                          ` · break ${fmtHours(
+                            d.pauses.reduce((d2, p) => d2 + p.seconds, 0),
+                          )}`}
                         {d.logs.length > 0 && ` · booked ${booked}h`}
+                        {d.signedOutAt && ` · out ${fmtClock(d.signedOutAt)}`}
                       </span>
                     </div>
+                    {/* The shape of the day, not just its total — where the
+                        gaps fell is what a supervisor actually asks about. */}
+                    <DayTimeline
+                      startedAt={d.startedAt}
+                      endedAt={d.status === 'ENDED' ? d.endedAt : null}
+                      pauses={d.pauses}
+                    />
                     {d.summary && (
                       <div className="ts-daynote" style={{ marginBottom: 8 }}>
                         <Icon name="chat" size={13} />

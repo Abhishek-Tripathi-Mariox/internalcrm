@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ALL_TASK_STATUSES,
   PRIORITY_ORDER,
@@ -26,7 +26,7 @@ import {
   taskStatusLabel,
 } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
-import { usePortal } from '../auth';
+import { useAuth, usePortal } from '../auth';
 import { Avatar } from '../components/Avatar';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Drawer } from '../components/Drawer';
@@ -220,6 +220,12 @@ function WorkloadRow({ row }: { row: WorkloadRowData }) {
 export function ProjectDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const { basePath } = usePortal();
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  // Deleting a project is the CEO's call — the route says so too.
+  const canDelete = user?.role === 'SUPER_ADMIN';
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const { toast } = useToast();
 
   const [project, setProject] = useState<ProjectDto | null>(null);
@@ -349,6 +355,23 @@ export function ProjectDetailsPage() {
       toast('error', err instanceof ApiError ? err.message : 'Could not rename that.');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const confirmDeleteProject = async () => {
+    if (!project) return;
+    setDeleteBusy(true);
+    try {
+      await api.delete(`/projects/${project.id}`);
+      toast('success', `${project.code ?? project.name} deleted.`);
+      navigate(`${basePath}/projects`);
+    } catch (err) {
+      // The server refuses when hours are booked or the deal is still won —
+      // its message says which, so it is shown rather than replaced.
+      toast('error', err instanceof ApiError ? err.message : 'Could not delete the project.');
+      setDeletingProject(false);
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -657,6 +680,16 @@ export function ProjectDetailsPage() {
             <Icon name="edit" size={16} />
             Edit Project
           </button>
+          {canDelete && (
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => setDeletingProject(true)}
+            >
+              <Icon name="trash" size={16} />
+              Delete
+            </button>
+          )}
         </div>
       </div>
 
@@ -1886,6 +1919,30 @@ export function ProjectDetailsPage() {
           onClose={() => setPreviewDoc(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={deletingProject}
+        title={`Delete ${project.code ?? project.name}?`}
+        // Says what actually goes, rather than "this cannot be undone" — the
+        // tasks are the part people do not expect.
+        message={
+          project.usedHours > 0
+            ? `${formatHours(project.usedHours)}h have been booked against this project. Those hours are somebody's recorded day and would be left on their timesheet with nothing behind them, so it cannot be deleted — mark it completed or on hold instead.`
+            : `${project.name} and everything filed under it — ${project.taskCount} task${
+                project.taskCount === 1 ? '' : 's'
+              }, ${project.milestones.length} milestone${
+                project.milestones.length === 1 ? '' : 's'
+              }, ${project.documents.length} document${
+                project.documents.length === 1 ? '' : 's'
+              } and its change requests — will be removed for everyone.`
+        }
+        confirmLabel="Delete project"
+        danger
+        busy={deleteBusy}
+        disabled={project.usedHours > 0}
+        onConfirm={() => void confirmDeleteProject()}
+        onCancel={() => setDeletingProject(false)}
+      />
 
       <ConfirmDialog
         open={!!deletingDoc}

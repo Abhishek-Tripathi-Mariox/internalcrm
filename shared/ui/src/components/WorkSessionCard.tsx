@@ -11,6 +11,7 @@ import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { isSalesDepartment } from "../../../utils/src/index";
 import { serverNow, serverToday, syncServerClock } from "../serverClock";
+import { DayTimeline } from "./DayTimeline";
 import { Drawer } from "./Drawer";
 import { Icon } from "../icons";
 import { LeadActivityLine } from "./LeadActivityLine";
@@ -213,6 +214,7 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
   }, [myTasks]);
 
   const worked = workday ? liveSeconds(workday) : 0;
+  const breaks = workday?.pauses ?? [];
   const workedHours = worked / 3600;
   const target = workday?.targetHours ?? defaultTarget;
   const pct = target ? Math.min(100, Math.round((workedHours / target) * 100)) : 0;
@@ -448,7 +450,29 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
               {target === null ? '—' : fmtHM(Math.max(0, target * 3600 - worked))}
             </div>
           </div>
+          <div className="work-kpi">
+            <div className="wk-label">
+              On break
+              {breaks.length > 0 && ` · ${breaks.length}`}
+            </div>
+            <div className="wk-value">
+              {breaks.length === 0
+                ? '—'
+                : fmtHM(breaks.reduce((s, p) => s + p.seconds, 0))}
+            </div>
+          </div>
         </div>
+
+        {/* Today drawn to scale, once there is a gap worth seeing. Before the
+            first break the strip would be one flat bar saying nothing. */}
+        {workday && breaks.length > 0 && (
+          <DayTimeline
+            startedAt={workday.startedAt}
+            endedAt={status === 'ENDED' ? workday.endedAt : null}
+            pauses={breaks}
+            showTotals={false}
+          />
+        )}
       </div>
 
       {/* ---- End-work report drawer ---- */}

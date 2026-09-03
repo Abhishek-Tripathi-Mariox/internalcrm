@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { WorkdayHistoryDto, WorkdayHistoryEntryDto } from '../../../types/src/index';
 import { formatDate } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
+import { DayTimeline } from '../components/DayTimeline';
 import { Drawer } from '../components/Drawer';
 import { PageHeader } from '../components/PageHeader';
 import { Pagination } from '../components/Pagination';
@@ -277,15 +278,71 @@ export function MyWorkPage() {
         {detail && (
           <>
             <dl className="kv">
+              {/* Signing in and starting the day are different acts — people
+                  open the portal, read their tasks, and start ten minutes
+                  later. Both are shown rather than one standing for the
+                  other. */}
+              <dt>Signed in</dt>
+              <dd>
+                {detail.signedInAt ? fmtTime(detail.signedInAt) : <span className="muted">—</span>}
+              </dd>
               <dt>Started</dt>
               <dd>{fmtTime(detail.startedAt)}</dd>
               <dt>Ended</dt>
               <dd>{detail.status === 'ENDED' ? fmtTime(detail.endedAt) : 'Still open'}</dd>
+              <dt>Signed out</dt>
+              <dd>
+                {detail.signedOutAt ? (
+                  fmtTime(detail.signedOutAt)
+                ) : (
+                  <span className="muted">—</span>
+                )}
+              </dd>
               <dt>Worked</dt>
               <dd style={{ fontWeight: 600 }}>{fmtHours(detail.workedSeconds)}</dd>
+              <dt>On break</dt>
+              <dd>
+                {detail.pauses.length === 0 ? (
+                  <span className="muted">No breaks</span>
+                ) : (
+                  <>
+                    {fmtHours(detail.pauses.reduce((s, p) => s + p.seconds, 0))} ·{' '}
+                    {detail.pauses.length} break{detail.pauses.length === 1 ? '' : 's'}
+                  </>
+                )}
+              </dd>
               <dt>Daily target</dt>
               <dd>{detail.targetHours}h</dd>
             </dl>
+
+            {/* The day drawn to scale, before the numbers: where the gaps
+                fell is the thing a list of times makes you work out. */}
+            <DayTimeline
+              startedAt={detail.startedAt}
+              endedAt={detail.status === 'ENDED' ? detail.endedAt : null}
+              pauses={detail.pauses}
+            />
+
+            {detail.pauses.length > 0 && (
+              <>
+                <div className="section-label">Breaks</div>
+                {detail.pauses.map((p, i) => (
+                  <div key={p.startedAt} className="list-row">
+                    <Icon name="pause" size={15} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="cell-main">
+                        {fmtTime(p.startedAt)} —{' '}
+                        {p.endedAt ? fmtTime(p.endedAt) : 'still on break'}
+                      </div>
+                      <div className="cell-sub">Break {i + 1}</div>
+                    </div>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>
+                      {fmtHours(p.seconds)}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
 
             <div className="divider" />
 

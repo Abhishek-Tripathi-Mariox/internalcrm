@@ -50,7 +50,7 @@ import {
 import { useToast } from "../components/Toast";
 import { Icon } from "../icons";
 import { LeadDetailDrawer } from "./LeadDetailDrawer";
-import { activitySummary } from "./LogActivityDrawer";
+import { ACTIVITY_TYPE_LABEL, activitySummary } from "./LogActivityDrawer";
 import { memberOptionLabel } from "../components/memberOption";
 import { NewProjectDrawer } from "./NewProjectDrawer";
 
@@ -85,12 +85,17 @@ function followUpOverdue(l: LeadDto): boolean {
   );
 }
 
+/** Where the board/list choice is remembered, per browser. */
+const VIEW_KEY = "mariox.sales.view";
+
 interface LeadForm {
   name: string;
   company: string;
   dealTitle: string;
   email: string;
   phone: string;
+  link: string;
+  altContact: string;
   source: string;
   stage: string;
   priority: Priority;
@@ -112,6 +117,8 @@ const emptyForm: LeadForm = {
   dealTitle: "",
   email: "",
   phone: "",
+  link: "",
+  altContact: "",
   source: "WEBSITE",
   stage: "NEW",
   priority: "MEDIUM",
@@ -248,7 +255,31 @@ export function SalesPipelinePage() {
   const [departments, setDepartments] = useState<DepartmentDto[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const [view, setView] = useState<"board" | "list">("board");
+  /**
+   * Board or list, remembered across reloads.
+   *
+   * Whichever one someone works in, they work in all day; snapping back to
+   * the board on every refresh is a switch they never asked for. Only an
+   * explicit click changes it.
+   *
+   * Wrapped because storage throws outright in some privacy modes, and a
+   * remembered preference is not worth taking the page down for.
+   */
+  const [view, setView] = useState<"board" | "list">(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "board";
+    } catch {
+      return "board";
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_KEY, view);
+    } catch {
+      // Not remembering is a smaller failure than not rendering.
+    }
+  }, [view]);
   const [search, setSearch] = useState("");
   const [owner, setOwner] = useState("");
   const [fDate, setFDate] = useState<DateRange>("");
@@ -626,18 +657,26 @@ export function SalesPipelinePage() {
     `${search}|${owner}|${fDate}|${fFrom}|${fTo}|${myLeads}|${fActivity}|${fStage}|${fSource}|${view}`,
   );
 
+  /**
+   * The cards count what is on screen, not everything that exists.
+   *
+   * They sit directly above the filters and the board, so a pipeline value
+   * that ignored the filters would be answering a question nobody asked —
+   * "filter to Neha's leads" and then reading the whole company's total is
+   * how a number gets quoted in a meeting wrongly. The line under them says
+   * how much of the whole set is being counted, so the total is never lost.
+   */
   const stats = useMemo(() => {
-    const all = leads ?? [];
-    const open = all.filter((l) => l.stage !== "WON" && l.stage !== "LOST");
+    const open = filtered.filter((l) => l.stage !== "WON" && l.stage !== "LOST");
     return {
-      total: all.length,
-      newLeads: all.filter((l) => l.stage === "NEW").length,
-      contacted: all.filter((l) => l.stage === "CONTACTED").length,
-      qualified: all.filter((l) => l.stage === "QUALIFIED").length,
+      total: filtered.length,
+      newLeads: filtered.filter((l) => l.stage === "NEW").length,
+      contacted: filtered.filter((l) => l.stage === "CONTACTED").length,
+      qualified: filtered.filter((l) => l.stage === "QUALIFIED").length,
       openOpps: open.length,
       pipelineValue: open.reduce((s, l) => s + l.value, 0),
     };
-  }, [leads]);
+  }, [filtered]);
 
   const allStages = options?.stages ?? LEAD_STAGE_ORDER;
   // Filtering by stage on a board means showing that column — leaving the
@@ -753,6 +792,8 @@ export function SalesPipelinePage() {
       dealTitle: lead.dealTitle ?? "",
       email: lead.email ?? "",
       phone: lead.phone ?? "",
+      link: lead.link ?? "",
+      altContact: lead.altContact ?? "",
       source: lead.source,
       stage: lead.stage,
       priority: lead.priority,
@@ -792,6 +833,8 @@ export function SalesPipelinePage() {
         dealTitle: form.dealTitle || null,
         email: form.email || null,
         phone: form.phone,
+        link: form.link.trim() || null,
+        altContact: form.altContact.trim() || null,
         source: form.source,
         stage: form.stage,
         priority: form.priority,
@@ -916,6 +959,16 @@ export function SalesPipelinePage() {
           tint="blue"
         />
       </div>
+
+      {/* Only when a filter is on: the cards are counting a slice, and the
+          whole-set total has to stay visible or the slice reads as the
+          company's whole pipeline. */}
+      {filtered.length !== (leads?.length ?? 0) && (
+        <p className="cell-sub" style={{ margin: "8px 0 0" }}>
+          Counting {filtered.length} of {leads?.length ?? 0} leads — the cards above
+          follow the filters.
+        </p>
+      )}
 
       <div className="table-toolbar page-level">
         <div className="search-box">
@@ -1254,6 +1307,15 @@ export function SalesPipelinePage() {
                               )}
                             </div>
                           )}
+                          {/* The last thing anybody wrote on it. Two lines
+                              at most: the card is scanned, and a five-line
+                              note would push the follow-up date off it. */}
+                          {l.lastNote && (
+                            <div className="kc-note" title={l.lastNote.text}>
+                              <Icon name="chat" size={12} />
+                              <span>{l.lastNote.text}</span>
+                            </div>
+                          )}
                           <div className="lead-info">
                             <span>
                               {lastActivityAt
@@ -1296,14 +1358,14 @@ export function SalesPipelinePage() {
                 <table className="table">
                   <thead>
                     <tr>
+                      <th>Owner</th>
                       <th>Lead</th>
                       <th>Contact</th>
                       <th>Source</th>
-                      <th>Value</th>
-                      <th>Owner</th>
-                      <th style={{ minWidth: 220 }}>Last note</th>
-                      <th>Next follow-up</th>
                       <th>Stage</th>
+                      <th style={{ minWidth: 220 }}>Last note</th>
+                      <th>Last log</th>
+                      <th>Follow-up</th>
                       {canDelete && <th style={{ width: 60 }}>Actions</th>}
                     </tr>
                   </thead>
@@ -1315,10 +1377,26 @@ export function SalesPipelinePage() {
                         onClick={() => setDetail(l)}
                       >
                         <td>
+                          {l.assignee ? (
+                            <div className="cell-person">
+                              <div className="avatar sm">
+                                {initials(l.assignee.name)}
+                              </div>
+                              <span>{l.assignee.name}</span>
+                            </div>
+                          ) : (
+                            <span className="muted">Unassigned</span>
+                          )}
+                        </td>
+                        <td>
                           <div className="cell-main">{l.company ?? l.name}</div>
                           <div className="cell-sub">
                             {l.code ? `${l.code} · ` : ""}
                             {l.dealTitle ?? l.name}
+                            {/* Value rides with the lead rather than holding a
+                                column: it is read alongside the name, not
+                                scanned down the page. */}
+                            {l.value > 0 && ` · ${formatINR(l.value)}`}
                           </div>
                         </td>
                         <td>
@@ -1339,25 +1417,8 @@ export function SalesPipelinePage() {
                         <td>
                           <Tag>{sourceLabel(l.source)}</Tag>
                         </td>
-                        <td
-                          style={{
-                            fontVariantNumeric: "tabular-nums",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {formatINR(l.value)}
-                        </td>
                         <td>
-                          {l.assignee ? (
-                            <div className="cell-person">
-                              <div className="avatar sm">
-                                {initials(l.assignee.name)}
-                              </div>
-                              <span>{l.assignee.name}</span>
-                            </div>
-                          ) : (
-                            <span className="muted">Unassigned</span>
-                          )}
+                          <LeadStageChip stage={l.stage} />
                         </td>
                         <td>
                           {l.lastNote ? (
@@ -1370,12 +1431,31 @@ export function SalesPipelinePage() {
                               </div>
                               <div className="cell-sub">
                                 {l.lastNote.userName ?? "Lead notes"}
-                                {" · "}
-                                {formatRelativeDateTime(l.lastNote.at)}
                               </div>
                             </div>
                           ) : (
                             <span className="muted">No notes yet</span>
+                          )}
+                        </td>
+                        <td>
+                          {/* The last touchpoint of any kind — a call with no
+                              note written is still contact, and the note
+                              column beside this one would show nothing. */}
+                          {l.activities[0] ? (
+                            <div style={{ minWidth: 0 }}>
+                              <div className="cell-main" style={{ fontWeight: 500 }}>
+                                {ACTIVITY_TYPE_LABEL[l.activities[0].type]}
+                              </div>
+                              <div className="cell-sub">
+                                {formatRelativeDateTime(l.activities[0].createdAt)}
+                              </div>
+                            </div>
+                          ) : l.lastContactedAt ? (
+                            <span className="cell-sub">
+                              {formatRelativeDateTime(l.lastContactedAt)}
+                            </span>
+                          ) : (
+                            <span className="muted">No activity</span>
                           )}
                         </td>
                         <td>
@@ -1394,9 +1474,6 @@ export function SalesPipelinePage() {
                           ) : (
                             <span className="muted">—</span>
                           )}
-                        </td>
-                        <td>
-                          <LeadStageChip stage={l.stage} />
                         </td>
                         {canDelete && (
                           <td onClick={(e) => e.stopPropagation()}>
@@ -1531,7 +1608,41 @@ export function SalesPipelinePage() {
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
               />
+              <span className="hint">
+                One mobile, one lead — this is the number that has to be unique.
+              </span>
             </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="l-link">Link</label>
+            <input
+              id="l-link"
+              className="input"
+              type="url"
+              placeholder="https://… their site, a shared doc, a profile"
+              value={form.link}
+              onChange={(e) => setForm({ ...form, link: e.target.value })}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="l-alt">Alternate contact</label>
+            <input
+              id="l-alt"
+              className="input"
+              maxLength={200}
+              placeholder="e.g. Priya (assistant) · 98765 43210 · priya@vertex.in"
+              value={form.altContact}
+              onChange={(e) => setForm({ ...form, altContact: e.target.value })}
+            />
+            <span className="hint">
+              {/* One box, because what people have varies — a name and a
+                  number, a second email, a landline with an extension. And it
+                  is not a second lead: the rule above is about the primary
+                  number only. */}
+              Another way through to the same deal. Not a second lead.
+            </span>
           </div>
           <div className="form-grid-2">
             <div className="field">

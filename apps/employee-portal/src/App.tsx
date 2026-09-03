@@ -5,10 +5,10 @@ import {
   FollowUpsPage,
   LoginPage,
   MyProjectsPage,
+  ProjectDetailsPage,
   MyTasksPage,
   MyWorkPage,
   MyTeamPage,
-  PlaceholderPage,
   ProfilePage,
   RequireAuth,
   SalesPipelinePage,
@@ -54,7 +54,6 @@ export function App() {
     items.push(
       { to: '/employee/my-work', label: 'My Work', icon: 'clock' },
       { to: '/employee/profile', label: 'My Profile', icon: 'user' },
-      { to: '/employee/settings', label: 'Settings', icon: 'settings' },
     );
     return items;
   }, [isSales, isTeamLead]);
@@ -76,20 +75,15 @@ export function App() {
         <Route path="sales/tracker" element={<SalesTrackerPage />} />
         <Route path="department" element={<Navigate to="/employee" replace />} />
         <Route path="projects" element={<MyProjectsPage />} />
+        {/* The full project page, for a team lead running one. The routes
+            behind it refuse anyone the project is not theirs, so a member who
+            reaches this URL gets the page's own "not found" rather than a
+            half-loaded screen. */}
+        <Route path="projects/:id" element={<ProjectDetailsPage />} />
         <Route path="tasks" element={<MyTasksPage />} />
         <Route path="team" element={<MyTeamPage />} />
         <Route path="my-work" element={<MyWorkPage />} />
         <Route path="profile" element={<ProfilePage />} />
-        <Route
-          path="settings"
-          element={
-            <PlaceholderPage
-              title="Settings"
-              icon="settings"
-              description="Notification preferences and personal settings arrive in a later phase. Your password can be changed from Profile."
-            />
-          }
-        />
       </Route>
       <Route path="*" element={<Navigate to="/employee" replace />} />
     </Routes>

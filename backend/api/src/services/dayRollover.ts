@@ -60,6 +60,25 @@ export async function closeStaleWorkdays(now = new Date()): Promise<number> {
         Math.max(0, Math.floor((closedAt.getTime() - w.lastStartedAt.getTime()) / 1000))
       : w.workedSeconds;
 
+    // A break left running is closed at the same midnight, so no day carries
+    // a break with no end on it.
+    const openPause = await prisma.workdayPause.findFirst({
+      where: { workdayId: w.id, endedAt: null },
+      orderBy: { startedAt: 'desc' },
+    });
+    if (openPause) {
+      await prisma.workdayPause.update({
+        where: { id: openPause.id },
+        data: {
+          endedAt: closedAt,
+          seconds: Math.max(
+            0,
+            Math.floor((closedAt.getTime() - openPause.startedAt.getTime()) / 1000),
+          ),
+        },
+      });
+    }
+
     await prisma.workday.update({
       where: { id: w.id },
       data: {

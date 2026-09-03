@@ -430,7 +430,7 @@ export function TeamPage({
         // Managers may create employees and team leads; only the CEO also
         // picks the department (a manager's is derived server-side).
         body.role = form.role;
-        if (mode === "ceo") {
+        if (mode === "ceo" && form.role !== "SUPER_ADMIN") {
           body.departmentId = form.departmentId;
         }
         await api.post("/employees", body);
@@ -535,7 +535,22 @@ export function TeamPage({
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!members) return <LoadingBlock />;
 
-  const memberNoun = fixedRole === "MANAGER" ? "managers" : "members";
+  /**
+   * What this page calls the people on it.
+   *
+   * One map rather than a chain of `fixedRole === …` checks scattered through
+   * the markup: a fourth role would otherwise be four separate places to
+   * remember, and the page would go on saying "team member" in the one that
+   * was missed.
+   */
+  const nouns = {
+    MANAGER: { plural: "managers", one: "Manager" },
+    SUPER_ADMIN: { plural: "super admins", one: "Super Admin" },
+    TEAM_LEAD: { plural: "team leads", one: "Team Lead" },
+    EMPLOYEE: { plural: "members", one: "Team Member" },
+  }[fixedRole ?? "EMPLOYEE"];
+  const memberNoun = fixedRole ? nouns.plural : "members";
+  const isTopRole = fixedRole === "SUPER_ADMIN";
   const isCeoTeam = mode === "ceo" && !fixedRole;
   // Managers can create departments too; edit/delete stay CEO-only.
   const canAddDept = isCeoTeam || mode === "manager";
@@ -559,7 +574,7 @@ export function TeamPage({
               onClick={openCreate}
             >
               <Icon name="plus" size={16} />
-              {fixedRole === "MANAGER" ? "Add Manager" : "Add Team Member"}
+              Add {fixedRole ? nouns.one : "Team Member"}
             </button>
           </>
         }
@@ -572,11 +587,15 @@ export function TeamPage({
           icon="users"
           tint="blue"
         />
-        <StatCard
-          label="Departments"
-          value={stats.departments}
-          icon="building"
-        />
+        {/* Departments mean nothing on this page: a super admin belongs to
+            none, so neither the count nor the list below is about them. */}
+        {!isTopRole && (
+          <StatCard
+            label="Departments"
+            value={stats.departments}
+            icon="building"
+          />
+        )}
         <StatCard
           label={`Active ${memberNoun}`}
           value={stats.active}
@@ -591,7 +610,7 @@ export function TeamPage({
         />
       </div>
 
-      {departments.length > 0 && (
+      {!isTopRole && departments.length > 0 && (
         <>
           <div className="section-head">
             <h2>Departments</h2>
@@ -671,7 +690,7 @@ export function TeamPage({
               aria-label={`Search ${memberNoun}`}
             />
           </div>
-          {mode === "ceo" && (
+          {mode === "ceo" && !isTopRole && (
             <select
               className="select"
               value={deptFilter}
@@ -781,7 +800,7 @@ export function TeamPage({
             title={`No ${memberNoun} found`}
             message={
               members.length === 0
-                ? `Nobody here yet. Add your first ${fixedRole === "MANAGER" ? "manager" : "team member"} to get started.`
+                ? `Nobody here yet. Add your first ${fixedRole ? nouns.one.toLowerCase() : "team member"} to get started.`
                 : "No results match the current filters."
             }
           />
@@ -793,8 +812,10 @@ export function TeamPage({
                   <tr>
                     <th>Name &amp; designation</th>
                     <th>Role</th>
-                    <th>Reports to</th>
-                    <th>Department</th>
+                    {/* A super admin reports to nobody and sits in no
+                        department — two columns of dashes say nothing. */}
+                    {!isTopRole && <th>Reports to</th>}
+                    {!isTopRole && <th>Department</th>}
                     <th>Joined date</th>
                     <th>Status</th>
                     <th style={{ width: 90 }}>Actions</th>
@@ -823,6 +844,7 @@ export function TeamPage({
                       <td>
                         <RoleChip role={m.role} />
                       </td>
+                      {!isTopRole && (
                       <td>
                         {/* One level up the chain: employees show their team
                             lead, leads show their manager, managers show none. */}
@@ -871,6 +893,8 @@ export function TeamPage({
                           <span className="muted">—</span>
                         )}
                       </td>
+                      )}
+                      {!isTopRole && (
                       <td>
                         {m.department ? (
                           <Tag>{m.department.name}</Tag>
@@ -878,6 +902,7 @@ export function TeamPage({
                           <span className="muted">—</span>
                         )}
                       </td>
+                      )}
                       <td>{formatDate(m.joinedAt ?? m.createdAt)}</td>
                       <td>
                         <UserStatusChip status={m.status} />
@@ -897,18 +922,22 @@ export function TeamPage({
                             <Icon name="eye" size={17} />
                           </button>
                           {/* Day-wise record: what this person booked, day
-                              by day, against each project. */}
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            onClick={() =>
-                              setSheetFor({ id: m.id, name: m.name })
-                            }
-                            aria-label={`Day-wise record for ${m.name}`}
-                            title="Day-wise record"
-                          >
-                            <Icon name="calendar" size={17} />
-                          </button>
+                              by day, against each project. Not offered for a
+                              super admin — they book no project hours, so the
+                              sheet would open empty every time. */}
+                          {!isTopRole && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() =>
+                                setSheetFor({ id: m.id, name: m.name })
+                              }
+                              aria-label={`Day-wise record for ${m.name}`}
+                              title="Day-wise record"
+                            >
+                              <Icon name="calendar" size={17} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="icon-btn"
@@ -975,9 +1004,7 @@ export function TeamPage({
         title={
           drawer.editing
             ? `Edit ${drawer.editing.name}`
-            : fixedRole === "MANAGER"
-              ? "Add New Manager"
-              : "Add New Team Member"
+            : `Add New ${fixedRole ? nouns.one : "Team Member"}`
         }
         onClose={closeDrawer}
         footer={
@@ -1097,6 +1124,15 @@ export function TeamPage({
 
           <div className="section-label">Job Details</div>
           <div className="form-grid-2">
+            {/* A super admin has no department: the company is their scope,
+                and a department here would be a boundary that does not apply
+                to them. The server ignores one either way. */}
+            {form.role === "SUPER_ADMIN" ? (
+              <div className="field">
+                <label>Department</label>
+                <input className="input" value="Company-wide" disabled />
+              </div>
+            ) : (
             <div className="field">
               <label htmlFor="m-dept">Department *</label>
               {mode === "ceo" ? (
@@ -1126,6 +1162,7 @@ export function TeamPage({
                 />
               )}
             </div>
+            )}
             <div className="field">
               <label htmlFor="m-title">Designation *</label>
               <input
@@ -1159,12 +1196,15 @@ export function TeamPage({
               >
                 <option value="EMPLOYEE">Employee</option>
                 <option value="TEAM_LEAD">Team Lead</option>
-                {/* Only the CEO can appoint a department manager. */}
+                {/* Only the CEO can appoint a department manager. Super
+                    admins are handed out from their own page, which is the
+                    only place that role is offered. */}
                 {mode === "ceo" && <option value="MANAGER">Manager</option>}
               </select>
               <span className="hint">
-                A team lead sees their own work plus the work of everyone
-                reporting to them.
+                {form.role === "SUPER_ADMIN"
+                  ? "Full access to every department, and to this directory. They belong to no department and report to nobody."
+                  : "A team lead sees their own work plus the work of everyone reporting to them."}
               </span>
             </div>
           )}

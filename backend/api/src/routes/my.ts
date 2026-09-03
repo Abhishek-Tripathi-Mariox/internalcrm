@@ -20,6 +20,7 @@ import { syncMilestoneStatus, syncProjectStatus, syncStatuses } from '../lib/sta
 import { startOfDay, taskInclude, toTaskDto } from '../lib/taskDto';
 import { assertValidTaskVocabulary } from '../lib/taskVocabulary';
 import { assertTaskStaysPut, validateRefs } from './tasks';
+import { outOfReach } from './projects';
 import { authenticate, teamScopeIds } from '../middleware/auth';
 import { recordAudit } from '../services/audit';
 import { notify } from '../services/notify';
@@ -111,7 +112,14 @@ myRouter.get(
     );
     // Commercial figures are dropped and hour allocations are narrowed to the
     // viewer (plus their team, for a lead) — see toScopedProjectDto.
-    const dtos = projects.map((project) => toScopedProjectDto(project, visibleIds));
+    // Whether this viewer may open the full project page is the server's
+    // answer, not a rule the browser works out again from a department id —
+    // two copies of it would eventually disagree, and the wrong one shows a
+    // button that 403s.
+    const dtos = projects.map((project) => ({
+      ...toScopedProjectDto(project, visibleIds),
+      canManage: !outOfReach(user, project),
+    }));
     // Deduplication happens after the query, so the page is sliced here rather
     // than in SQL — the set is one person's projects, so it stays small.
     const params = readPageParams(req, 9);
@@ -123,7 +131,15 @@ myRouter.get(
 myRouter.get(
   '/tasks',
   asyncHandler(async (req, res) => {
-    const where = { assigneeId: req.user!.id };
+    // `?scope=created` is the work this person handed out rather than the work
+    // they hold. Whoever raised a task keeps it findable even after it moves
+    // to somebody outside their team — otherwise raising it is the last they
+    // ever see of it.
+    const user = req.user!;
+    const where =
+      req.query.scope === 'created'
+        ? { createdById: user.id }
+        : { assigneeId: user.id };
     const params = readPageParams(req);
     const [total, tasks] = await Promise.all([
       prisma.task.count({ where }),
@@ -533,6 +549,7 @@ myRouter.post(
         projectId: body.projectId,
         milestoneId: body.milestoneId,
         assigneeId: body.assigneeId ?? null,
+        createdById: user.id,
         allocatedHours: body.allocatedHours ?? 0,
         dueDate: body.dueDate ? startOfDay(body.dueDate) : null,
       },
