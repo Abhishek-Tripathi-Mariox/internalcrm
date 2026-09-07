@@ -5080,6 +5080,21 @@ describe('a team lead running a project', () => {
       })).status,
     ).toBe(403);
 
+    // The people they may put on it come from the project, not the staff
+    // directory — that door answers 403 for a lead, which is what left the
+    // milestone team pickers empty.
+    const roster = await techTeamLead.get(`/api/projects/${projectId}/members`);
+    expect(roster.status).toBe(200);
+    const names = roster.body.items.map((u: { name: string }) => u.name);
+    expect(names).toContain('Arjun Mehta');
+    expect(names).toContain('Priya Verma');
+    expect(names).not.toContain('Amit Kumar');
+    expect((await techTeamLead.get('/api/employees')).status).toBe(403);
+    // And only for a project they may manage.
+    expect(
+      (await techTeamLead.get(`/api/projects/${ids.salesProject}/members`)).status,
+    ).toBe(403);
+
     // /my/projects says outright whether the viewer may open the full page,
     // so the browser never works the rule out a second time.
     const mineList = await techTeamLead.get('/api/my/projects?page=1&pageSize=100');

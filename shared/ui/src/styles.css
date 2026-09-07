@@ -1108,6 +1108,26 @@ table.table {
 .table-footer .showing {
   color: var(--ink-3);
   font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* Sized to the count it holds, not to the form-wide select width — this sits
+   inside a sentence, not in a form. The native arrow is left alone, so the
+   padding only has to clear the text. */
+.select.page-size {
+  width: auto;
+  min-width: 0;
+  padding: 2px 6px;
+  font-size: 12.5px;
+}
+
+.table-footer .showing label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .pager {

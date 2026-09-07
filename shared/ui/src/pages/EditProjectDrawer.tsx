@@ -205,19 +205,20 @@ export function EditProjectDrawer({
       Object.fromEntries(project.documents.map((d) => [d.id, d.label ?? ''])),
     );
     if (docInput.current) docInput.current.value = '';
-    if (isCeo) {
-      api
-        .get<{ items: UserDto[] }>(
-          `/employees?role=MANAGER&departmentId=${project.department.id}`,
-        )
-        .then((r) => setManagers(r.items))
-        .catch(() => setManagers([]));
-    }
+    // One list, from the project itself. The staff directory is a manager's
+    // door: a team lead running this project got a 403 there and an empty
+    // milestone team picker. Managers are just the managers in it.
     api
-      .get<{ items: UserDto[] }>(`/employees?departmentId=${project.department.id}`)
-      .then((r) => setMembers(r.items))
-      .catch(() => setMembers([]));
-  }, [open, project, isCeo]);
+      .get<{ items: UserDto[] }>(`/projects/${project.id}/members`)
+      .then((r) => {
+        setMembers(r.items);
+        setManagers(r.items.filter((m) => m.role === 'MANAGER'));
+      })
+      .catch(() => {
+        setMembers([]);
+        setManagers([]);
+      });
+  }, [open, project]);
 
   const patchMs = (id: string, patch: Partial<MsEditRow>) =>
     setMsEdit((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));

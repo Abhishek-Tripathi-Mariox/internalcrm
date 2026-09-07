@@ -1522,6 +1522,7 @@ export function SalesPipelinePage() {
                 pageSize={listPage.pageSize}
                 total={listPage.total}
                 onPage={listPage.setPage}
+                onPageSize={listPage.setPageSize}
                 noun="leads"
               />
             </>

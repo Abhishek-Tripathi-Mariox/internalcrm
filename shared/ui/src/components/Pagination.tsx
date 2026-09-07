@@ -9,12 +9,23 @@ import { Icon } from '../icons';
  * - The page is also clamped when the list shrinks (a delete, a narrower
  *   filter), which keeps the table from rendering blank.
  */
-export function usePagination<T>(items: T[], pageSize = 10, resetKey?: unknown) {
+export function usePagination<T>(items: T[], initialSize = 10, resetKey?: unknown) {
   const [page, setPage] = useState(1);
+  const [pageSize, setSize] = useState(initialSize);
 
   useEffect(() => {
     setPage(1);
   }, [resetKey]);
+
+  /**
+   * Changing the page size keeps you near what you were reading rather than
+   * throwing you back to page 1 — the first row currently on screen stays on
+   * screen, which is the whole point of showing more of them.
+   */
+  const setPageSize = (next: number) => {
+    setPage((p) => Math.floor(((p - 1) * pageSize) / next) + 1);
+    setSize(next);
+  };
 
   const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
   const current = Math.min(page, pageCount);
@@ -28,8 +39,11 @@ export function usePagination<T>(items: T[], pageSize = 10, resetKey?: unknown) 
     [items, current, pageSize],
   );
 
-  return { page: current, setPage, pageItems, total: items.length, pageSize };
+  return { page: current, setPage, pageItems, total: items.length, pageSize, setPageSize };
 }
+
+/** The sizes offered when a list lets you choose. */
+const PAGE_SIZES = [10, 25, 50, 100];
 
 /** "Showing X to Y of Z entries" footer with numbered pages. */
 export function Pagination({
@@ -38,12 +52,19 @@ export function Pagination({
   total,
   onPage,
   noun = 'entries',
+  /**
+   * Pass this to offer a rows-per-page picker. Left out, the footer is
+   * exactly what it was — every list that does not need the choice keeps a
+   * footer with nothing extra in it.
+   */
+  onPageSize,
 }: {
   page: number;
   pageSize: number;
   total: number;
   onPage: (page: number) => void;
   noun?: string;
+  onPageSize?: (size: number) => void;
 }) {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const from = total === 0 ? 0 : (page - 1) * pageSize + 1;
@@ -57,6 +78,30 @@ export function Pagination({
     <div className="table-footer">
       <span className="showing">
         Showing {from} to {to} of {total} {noun}
+        {onPageSize && (
+          <>
+            {' · '}
+            <label>
+              Show{' '}
+              <select
+                className="select page-size"
+                value={pageSize}
+                onChange={(e) => onPageSize(Number(e.target.value))}
+                aria-label={`${noun} per page`}
+              >
+                {/* Whatever the list is currently on stays selectable, even
+                    if a page set it to something off this list. */}
+                {[...new Set([...PAGE_SIZES, pageSize])]
+                  .sort((a, b) => a - b)
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </>
+        )}
       </span>
       <div className="pager">
         <button

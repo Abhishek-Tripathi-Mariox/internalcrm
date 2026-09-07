@@ -301,6 +301,42 @@ projectsRouter.get(
   }),
 );
 
+/**
+ * Who can be put on this project: its own department's people.
+ *
+ * The edit form used to read `/employees?departmentId=…`, which is a
+ * manager's door — a team lead running the project got a 403 and an empty
+ * milestone team picker. Reading the roster of a project you may already edit
+ * is not the same permission as browsing the staff directory, so it hangs off
+ * the project, behind the same reach rule.
+ */
+projectsRouter.get(
+  '/:id/members',
+  manage,
+  asyncHandler(async (req, res) => {
+    const actor = req.user!;
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, departmentId: true, createdById: true, teamLeadId: true },
+    });
+    if (!project) throw notFound('Project not found.');
+    if (outOfReach(actor, project)) {
+      throw forbidden('You can only manage projects in your own department.');
+    }
+
+    const members = await prisma.user.findMany({
+      where: {
+        departmentId: project.departmentId,
+        status: 'ACTIVE',
+        role: { in: ['MANAGER', 'TEAM_LEAD', 'EMPLOYEE'] },
+      },
+      include: userInclude,
+      orderBy: { name: 'asc' },
+    });
+    res.json({ items: members.map(toUserDto) });
+  }),
+);
+
 projectsRouter.get(
   '/:id',
   manage,
