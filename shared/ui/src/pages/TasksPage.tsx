@@ -1061,8 +1061,9 @@ export function TasksPage() {
               a department already. Shown so it is clear where the task lands
               once a project is picked. */}
           <div className="field">
-            <label>Department</label>
+            <label htmlFor="t-dept">Department</label>
             <input
+              id="t-dept"
               className="input"
               value={
                 drawer.editing
@@ -1230,10 +1231,10 @@ export function TasksPage() {
         {drawer.editing && (
           <>
             <div className="divider" />
-            <div className="field">
-              <label>Activity</label>
-              <TaskHistory taskId={drawer.editing.id} />
-            </div>
+            {/* A section heading, not a <label>: there is no form control
+                under it for a label to belong to. */}
+            <div className="section-label">Activity</div>
+            <TaskHistory taskId={drawer.editing.id} />
           </>
         )}
       </Drawer>

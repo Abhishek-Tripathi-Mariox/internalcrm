@@ -90,8 +90,13 @@ export function BugDrawer({
         .catch(() => setDepartments([]));
       setProjects([]);
     } else if (!project) {
+      // A team lead cannot browse every project in the company — that list is
+      // a manager's. Theirs are the ones they run, which is the set a bug
+      // raised from the board could belong to anyway.
+      const path =
+        user?.role === 'TEAM_LEAD' ? '/my/projects?page=1&pageSize=100' : '/projects';
       api
-        .get<{ items: ProjectDto[] }>('/projects')
+        .get<{ items: ProjectDto[] }>(path)
         .then((r) => setProjects(r.items))
         .catch(() => setProjects([]));
     }

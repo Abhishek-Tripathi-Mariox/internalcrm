@@ -469,8 +469,13 @@ export function NewProjectDrawer({
               which team delivers. Shown so nobody has to guess whose names
               the pickers below are offering. */}
           <div className="field">
-            <label>Delivered by</label>
-            <input className="input" value={delivery?.name ?? '…'} disabled />
+            <label htmlFor="np-delivery">Delivered by</label>
+            <input
+              id="np-delivery"
+              className="input"
+              value={delivery?.name ?? '…'}
+              disabled
+            />
           </div>
         </div>
         <div className="field">
@@ -651,6 +656,7 @@ export function NewProjectDrawer({
                   placeholder="Hours"
                   value={m.hours}
                   onChange={(e) => updateMilestone(m.key, { hours: e.target.value })}
+                  aria-label={`Milestone ${mi + 1} hours`}
                 />
                 <button
                   type="button"
@@ -664,13 +670,17 @@ export function NewProjectDrawer({
                 </button>
               </div>
 
-              {m.team.map((t) => (
+              {/* A number box with only a placeholder is unlabelled the moment
+                  something is typed into it — these rows repeat, so the label
+                  has to say which milestone and which row. */}
+              {m.team.map((t, ti) => (
                 <div key={t.key} className="row" style={{ marginBottom: 8 }}>
                   <select
                     className="select"
                     style={{ flex: 2, minWidth: 140 }}
                     value={t.userId}
                     onChange={(e) => updateTeamRow(m.key, t.key, { userId: e.target.value })}
+                    aria-label={`Milestone ${mi + 1} member ${ti + 1}`}
                   >
                     <option value="" disabled>
                       Select member…
@@ -701,6 +711,7 @@ export function NewProjectDrawer({
                     placeholder="Hours"
                     value={t.hours}
                     onChange={(e) => updateTeamRow(m.key, t.key, { hours: e.target.value })}
+                    aria-label={`Milestone ${mi + 1} member ${ti + 1} hours`}
                   />
                   <button
                     type="button"

@@ -3,7 +3,7 @@ import type { TaskActivityDto } from '../../../../shared/types/src/index';
 import { diffAuditValues } from '../lib/auditDiff';
 import { asyncHandler, notFound } from '../lib/errors';
 import { prisma } from '../lib/prisma';
-import { authenticate, teamScopeIds, type AuthUser } from '../middleware/auth';
+import { authenticate, type AuthUser } from '../middleware/auth';
 
 /**
  * Per-task history. Mounted on /api/tasks *before* tasksRouter, which is
@@ -33,22 +33,13 @@ async function loadVisibleTask(user: AuthUser, taskId: string) {
   if (!task) throw notFound('Task not found.');
 
   if (user.role === 'SUPER_ADMIN') return task;
-  if (user.role === 'MANAGER') {
+  // A manager and a team lead both run their department's work, and both may
+  // already edit any task in it. Reading what happened to one is strictly
+  // less than that, so it follows the same boundary — a lead who could move a
+  // task but not see its history was the gap this closes.
+  if (user.role === 'MANAGER' || user.role === 'TEAM_LEAD') {
     if (task.departmentId !== user.departmentId) throw notFound('Task not found.');
     return task;
-  }
-  if (user.role === 'TEAM_LEAD') {
-    const scope = await teamScopeIds(user);
-    if (task.assigneeId && scope.includes(task.assigneeId)) return task;
-    // Unassigned work on a project the team is on — the same reach the lead's
-    // board already gives them.
-    if (!task.assigneeId && task.projectId) {
-      const onIt = await prisma.projectAssignment.count({
-        where: { projectId: task.projectId, userId: { in: scope } },
-      });
-      if (onIt > 0) return task;
-    }
-    throw notFound('Task not found.');
   }
   if (task.assigneeId !== user.id) throw notFound('Task not found.');
   return task;

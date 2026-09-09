@@ -1120,17 +1120,26 @@ projectsRouter.patch(
         );
       }
       // Down: can't cut below what the team and tasks already use.
-      const allocSum =
-        (
-          await prisma.milestoneAllocation.aggregate({
-            where: { milestoneId: milestone.id },
-            _sum: { hours: true },
-          })
-        )._sum.hours ?? 0;
-      if (body.hours < allocSum) {
-        throw validationError(
-          `The milestone team already has ${allocSum}h allocated — hours can't go below that.`,
-        );
+      //
+      // Only when the team is staying as it is. The natural way to shrink a
+      // milestone is to lower its hours and its team in one save, and holding
+      // the new hours against the *old* allocation refused exactly that —
+      // which is why it looked intermittent. When a team comes with the
+      // request, the block below weighs it against these hours and says so in
+      // its own words.
+      if (!body.team) {
+        const allocSum =
+          (
+            await prisma.milestoneAllocation.aggregate({
+              where: { milestoneId: milestone.id },
+              _sum: { hours: true },
+            })
+          )._sum.hours ?? 0;
+        if (body.hours < allocSum) {
+          throw validationError(
+            `The milestone team already has ${allocSum}h allocated — hours can't go below that.`,
+          );
+        }
       }
       const taskSum =
         (

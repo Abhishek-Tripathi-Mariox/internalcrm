@@ -444,10 +444,16 @@ leadsRouter.post(
  */
 leadsRouter.get(
   '/convertible',
-  requireRole('SUPER_ADMIN', 'MANAGER'),
-  asyncHandler(async (_req, res) => {
+  requireRole('SUPER_ADMIN', 'MANAGER', 'TEAM_LEAD'),
+  asyncHandler(async (req, res) => {
+    // Team leads file projects too — a sales lead converting the deal they
+    // won, a delivery lead filing the work. A lead sees the ones their own
+    // scope already covers, so the picker cannot show them a deal they could
+    // not otherwise open.
+    const user = req.user!;
+    const scope = user.role === 'TEAM_LEAD' ? await leadScope(user) : {};
     const leads = await prisma.lead.findMany({
-      where: { stage: { not: 'LOST' }, project: null },
+      where: { AND: [scope, { stage: { not: 'LOST' }, project: null }] },
       select: {
         id: true,
         code: true,

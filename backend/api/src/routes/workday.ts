@@ -341,6 +341,9 @@ workdayRouter.post(
         // API reports and the one it stores are the same constant.
         targetHours: DEFAULT_TARGET_HOURS,
       },
+      // Empty, but present: every workday response carries the same shape, so
+      // the client never sees `pauses` come and go between calls.
+      include: { pauses: true },
     });
     res.status(201).json({ item: toDto(w) });
   }),
@@ -354,7 +357,16 @@ workdayRouter.post(
     if (w.status !== "WORKING")
       throw validationError("The timer is not running.");
     const now = new Date();
-    const [updated] = await prisma.$transaction([
+    // The break is written first so the workday that comes back already
+    // carries it. Statements in a transaction run in order, and the row would
+    // not exist yet for an `include` running ahead of it — the card draws the
+    // day from this response, so it would redraw empty until a full reload.
+    const [, updated] = await prisma.$transaction([
+      // The break itself, open until they come back. Without this row the day
+      // only ever knows how much was worked, never when the gaps were.
+      prisma.workdayPause.create({
+        data: { workdayId: w.id, startedAt: now },
+      }),
       prisma.workday.update({
         where: { id: w.id },
         data: {
@@ -362,11 +374,7 @@ workdayRouter.post(
           lastStartedAt: null,
           status: "PAUSED",
         },
-      }),
-      // The break itself, open until they come back. Without this row the day
-      // only ever knows how much was worked, never when the gaps were.
-      prisma.workdayPause.create({
-        data: { workdayId: w.id, startedAt: now },
+        include: { pauses: { orderBy: { startedAt: "asc" } } },
       }),
     ]);
     res.json({ item: toDto(updated) });
@@ -385,6 +393,7 @@ workdayRouter.post(
     const updated = await prisma.workday.update({
       where: { id: w.id },
       data: { status: "WORKING", lastStartedAt: now },
+      include: { pauses: { orderBy: { startedAt: "asc" } } },
     });
     res.json({ item: toDto(updated) });
   }),
@@ -1100,6 +1109,7 @@ workdayRouter.post(
         endedAt,
         summary: body.summary?.trim() ? body.summary.trim() : null,
       },
+      include: { pauses: { orderBy: { startedAt: "asc" } } },
     });
     res.json({ item: toDto(updated) });
   }),

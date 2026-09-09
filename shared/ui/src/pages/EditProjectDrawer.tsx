@@ -247,60 +247,85 @@ export function EditProjectDrawer({
     setError(null);
     setSaving(true);
     try {
-      // 1. Project fields first, so a raised estimate opens budget for the
-      //    milestone changes below.
-      await api.patch<{ item: ProjectDto }>(`/projects/${project.id}`, {
-        name: form.name.trim(),
-        clientName: form.clientName.trim() || null,
-        techStack: form.techStack.trim() || null,
-        description: form.description.trim() || null,
-        managerId: isCeo ? form.managerId || null : undefined,
-        teamLeadId: form.teamLeadId || null,
-        totalHours: parseInt(form.totalHours, 10) || project.totalHours,
-        value: form.value ? parseInt(form.value, 10) : null,
-        startDate: form.startDate ? new Date(form.startDate).toISOString() : null,
-        deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
-      });
-
-      // 2. Changed existing milestones (name / hours / team).
-      for (const m of project.milestones) {
-        const ed = msEdit[m.id];
-        if (!ed) continue;
-        const payload: {
-          name?: string;
-          hours?: number;
-          team?: Array<{ userId: string; hours: number }>;
-        } = {};
-        const name = ed.name.trim();
-        if (name && name !== m.name) payload.name = name;
-        const hours = int(ed.hours);
-        if (hours > 0 && hours !== m.hours) payload.hours = hours;
-        const team = ed.team
-          .filter((t) => t.userId && int(t.hours) > 0)
-          .map((t) => ({ userId: t.userId, hours: int(t.hours) }));
-        const origTeam = m.allocations.map((a) => ({ userId: a.userId, hours: a.hours }));
-        const key = (arr: Array<{ userId: string; hours: number }>) =>
-          arr
-            .map((t) => `${t.userId}:${t.hours}`)
-            .sort()
-            .join('|');
-        if (key(team) !== key(origTeam)) payload.team = team;
-        if (Object.keys(payload).length > 0) {
-          await api.patch(`/projects/${project.id}/milestones/${m.id}`, payload);
-        }
-      }
-
-      // 3. New milestones (name + hours filled in).
-      for (const m of newMs) {
-        if (!m.name.trim() || int(m.hours) === 0) continue;
-        await api.post(`/projects/${project.id}/milestones`, {
-          name: m.name.trim(),
-          hours: int(m.hours),
-          team: m.team
-            .filter((t) => t.userId && int(t.hours) > 0)
-            .map((t) => ({ userId: t.userId, hours: int(t.hours) })),
+      /**
+       * Order matters, and it depends on which way the estimate is moving.
+       *
+       * Every step has to leave a valid project behind it: the budget must
+       * always cover the milestones, and a milestone must always cover its
+       * team. Raising the estimate first opens room for bigger milestones;
+       * lowering it first would be refused, because at that instant the old
+       * milestones still add up to more than the new budget. Shrinking the
+       * milestones first clears the way for the smaller estimate.
+       */
+      const nextTotal = parseInt(form.totalHours, 10) || project.totalHours;
+      const shrinking = nextTotal < project.totalHours;
+      const saveProject = () =>
+        api.patch<{ item: ProjectDto }>(`/projects/${project.id}`, {
+          name: form.name.trim(),
+          clientName: form.clientName.trim() || null,
+          techStack: form.techStack.trim() || null,
+          description: form.description.trim() || null,
+          managerId: isCeo ? form.managerId || null : undefined,
+          teamLeadId: form.teamLeadId || null,
+          totalHours: nextTotal,
+          value: form.value ? parseInt(form.value, 10) : null,
+          startDate: form.startDate ? new Date(form.startDate).toISOString() : null,
+          deadline: form.deadline ? new Date(form.deadline).toISOString() : null,
         });
+
+      const saveMilestones = async () => {
+        // Changed existing milestones (name / hours / team).
+        for (const m of project.milestones) {
+          const ed = msEdit[m.id];
+          if (!ed) continue;
+          const payload: {
+            name?: string;
+            hours?: number;
+            team?: Array<{ userId: string; hours: number }>;
+          } = {};
+          const name = ed.name.trim();
+          if (name && name !== m.name) payload.name = name;
+          const hours = int(ed.hours);
+          if (hours > 0 && hours !== m.hours) payload.hours = hours;
+          const team = ed.team
+            .filter((t) => t.userId && int(t.hours) > 0)
+            .map((t) => ({ userId: t.userId, hours: int(t.hours) }));
+          const origTeam = m.allocations.map((a) => ({ userId: a.userId, hours: a.hours }));
+          const key = (arr: Array<{ userId: string; hours: number }>) =>
+            arr
+              .map((t) => `${t.userId}:${t.hours}`)
+              .sort()
+              .join('|');
+          if (key(team) !== key(origTeam)) payload.team = team;
+          if (Object.keys(payload).length > 0) {
+            await api.patch(`/projects/${project.id}/milestones/${m.id}`, payload);
+          }
+        }
+      };
+
+      // New milestones only ever add hours, so they always follow the
+      // estimate that has to hold them.
+      const addMilestones = async () => {
+        for (const m of newMs) {
+          if (!m.name.trim() || int(m.hours) === 0) continue;
+          await api.post(`/projects/${project.id}/milestones`, {
+            name: m.name.trim(),
+            hours: int(m.hours),
+            team: m.team
+              .filter((t) => t.userId && int(t.hours) > 0)
+              .map((t) => ({ userId: t.userId, hours: int(t.hours) })),
+          });
+        }
+      };
+
+      if (shrinking) {
+        await saveMilestones();
+        await saveProject();
+      } else {
+        await saveProject();
+        await saveMilestones();
       }
+      await addMilestones();
 
       const fresh = await api.get<{ item: ProjectDto }>(`/projects/${project.id}`);
       toast('success', `${fresh.item.name} updated.`);

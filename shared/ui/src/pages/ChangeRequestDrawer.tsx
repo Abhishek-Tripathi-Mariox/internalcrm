@@ -42,7 +42,6 @@ export function ChangeRequestDrawer({
 }) {
   const { user } = useAuth();
   const { toast } = useToast();
-  const isCeo = user?.role === 'SUPER_ADMIN';
   const fileInput = useRef<HTMLInputElement>(null);
   const nextKey = useRef(1);
 
@@ -84,12 +83,14 @@ export function ChangeRequestDrawer({
     setNewMs({ name: '', hours: '' });
     setNewMsTeam([]);
     setError(null);
-    const deptQuery = isCeo ? `?departmentId=${project.department.id}` : '';
+    // From the project, not the staff directory: that door answers 403 for a
+    // team lead, which left the assignee picker empty for the person most
+    // likely to be raising the change request.
     api
-      .get<{ items: UserDto[] }>(`/employees${deptQuery}`)
+      .get<{ items: UserDto[] }>(`/projects/${project.id}/members`)
       .then((r) => setMembers(r.items))
       .catch(() => setMembers([]));
-  }, [open, project, isCeo]);
+  }, [open, project]);
 
   const onFilePick = (file: File | undefined) => {
     if (!file) return;
