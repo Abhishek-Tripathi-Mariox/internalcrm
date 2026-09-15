@@ -3,7 +3,11 @@ const DEV_SECRET = 'mariox-dev-only-secret-do-not-use-in-production';
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   jwtSecret: process.env.JWT_SECRET ?? DEV_SECRET,
-  tokenTtlSeconds: 60 * 60 * 8, // 8 hour sessions
+  // How long a login lasts. Counted from the login itself, not from the last
+  // click: a shift plus the overrun around it, so nobody is signed out in the
+  // middle of a working day, and a machine left unattended overnight is not
+  // still signed in the next morning.
+  tokenTtlSeconds: 60 * 60 * 12,
   cookieName: 'mariox_token',
   corsOrigins: (
     process.env.CORS_ORIGINS ??

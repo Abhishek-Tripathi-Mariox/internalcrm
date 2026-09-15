@@ -1,7 +1,9 @@
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../src/app';
+import { config } from '../src/config';
 import { prisma } from '../src/lib/prisma';
 import { AUTO_END_REASON, closeStaleWorkdays, dayKey } from '../src/services/dayRollover';
 
@@ -171,6 +173,31 @@ describe('authentication', () => {
       .post('/api/auth/login')
       .send({ email: 'sales.employee@test.com', password: PASSWORD, portal: 'manager' });
     expect(res.status).toBe(403);
+  });
+
+  it('keeps a login good for twelve hours, cookie and token alike', async () => {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'ceo@test.com', password: PASSWORD, portal: 'ceo' });
+    expect(res.status).toBe(200);
+
+    const TWELVE_HOURS = 60 * 60 * 12;
+    expect(config.tokenTtlSeconds).toBe(TWELVE_HOURS);
+
+    // The cookie and the token inside it must expire together — a cookie
+    // outliving its token signs somebody out mid-request instead of at the
+    // door, and a token outliving its cookie is a session nobody can end.
+    const cookies = res.headers['set-cookie'] as unknown as string[];
+    const auth = cookies.find((c) => c.startsWith(`${config.cookieName}=`));
+    expect(auth).toBeDefined();
+    expect(auth).toMatch(new RegExp(`Max-Age=${TWELVE_HOURS}\\b`, 'i'));
+
+    const token = auth!.split(';')[0].split('=')[1];
+    const claims = jwt.verify(decodeURIComponent(token), config.jwtSecret) as {
+      iat: number;
+      exp: number;
+    };
+    expect(claims.exp - claims.iat).toBe(TWELVE_HOURS);
   });
 
   it('returns the authenticated identity from /auth/me', async () => {
