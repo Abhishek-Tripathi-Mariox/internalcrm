@@ -91,7 +91,7 @@ export function TimesheetGrid({ data }: { data: TimesheetDto }) {
           <tbody>
             {data.rows.map((r) => {
               const { text, day } = parts(r.date);
-              const expandable = r.leads.items.length > 0 || !!r.note;
+              const expandable = r.entries.length > 0 || r.leads.items.length > 0 || !!r.note;
               const isOpen = open === r.date;
               const cls = [
                 `ts-${r.status.toLowerCase()}`,
@@ -167,6 +167,22 @@ export function TimesheetGrid({ data }: { data: TimesheetDto }) {
                 expandable && isOpen ? (
                   <tr key={`${r.date}-detail`} className="ts-detail-row">
                     <td colSpan={spanAll}>
+                      {/* The bookings themselves. The columns say a day had
+                          three hours of miscellaneous work; only these say
+                          what that work was. */}
+                      {r.entries.length > 0 && (
+                        <div className="ts-entries">
+                          {r.entries.map((e, i) => (
+                            <div key={i} className="ts-entry">
+                              <span className="ts-entry-hours">{e.hours.toFixed(2)}h</span>
+                              <span className="ts-entry-label">{e.label}</span>
+                              {e.description && (
+                                <span className="ts-entry-desc">{e.description}</span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       {r.note && (
                         <div className="ts-daynote">
                           <Icon name="chat" size={13} />

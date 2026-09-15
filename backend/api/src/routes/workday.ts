@@ -797,8 +797,14 @@ async function buildTimesheet(
         date: true,
         hours: true,
         projectId: true,
+        // What the person actually typed. The grid adds the hours up by
+        // project, and for miscellaneous work that total is all there was —
+        // "8h" with no way to see it was the standup and two support calls.
+        description: true,
         project: { select: { name: true } },
+        task: { select: { title: true } },
       },
+      orderBy: { createdAt: 'asc' as const },
     }),
   ]);
 
@@ -817,6 +823,11 @@ async function buildTimesheet(
   const columnTotals = new Map<string, { name: string; hours: number }>();
   // date -> column id -> hours
   const cells = new Map<string, Map<string, number>>();
+  // date -> the individual bookings behind those totals
+  const entriesByDate = new Map<
+    string,
+    Array<{ label: string; hours: number; description: string | null }>
+  >();
   for (const log of logs) {
     const id = log.projectId ?? MISC_COLUMN;
     const name = log.project?.name ?? "Miscellaneous";
@@ -827,6 +838,17 @@ async function buildTimesheet(
     const row = cells.get(log.date) ?? new Map<string, number>();
     row.set(id, (row.get(id) ?? 0) + log.hours);
     cells.set(log.date, row);
+
+    // The bookings themselves, kept alongside the totals. A task names
+    // itself; project work without one falls back to the project; anything
+    // else is miscellaneous and has only its description to go on.
+    const dayEntries = entriesByDate.get(log.date) ?? [];
+    dayEntries.push({
+      label: log.task?.title ?? log.project?.name ?? 'Miscellaneous',
+      hours: log.hours,
+      description: log.description,
+    });
+    entriesByDate.set(log.date, dayEntries);
   }
   const columns = [...columnTotals.entries()]
     .map(([id, c]) => ({ id, name: c.name, hours: c.hours }))
@@ -865,6 +887,7 @@ async function buildTimesheet(
       total,
       note: day?.summary ?? null,
       autoEndReason: day?.autoEndReason ?? null,
+      entries: entriesByDate.get(cursor) ?? [],
       leads: dayLeads,
       workedSeconds: day
         ? day.status === "WORKING"

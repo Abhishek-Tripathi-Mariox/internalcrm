@@ -1557,6 +1557,62 @@ describe('team lead task creation', () => {
     expect(byEmployee.status).toBe(403);
   });
 
+  it('lets the lead reshape a task they are holding themselves', async () => {
+    // A lead does the work too. A task sitting on their own board is theirs
+    // to rename, re-price and re-date — the same as one they handed out.
+    const project = await techManager.post('/api/projects').send({
+      name: 'Lead Own Task Project',
+      totalHours: 40,
+      milestones: [
+        { name: 'Sprint 1', hours: 20, team: [{ userId: ids.techTeamLead, hours: 20 }] },
+      ],
+    });
+    expect(project.status).toBe(201);
+    const projectId = project.body.item.id;
+    const milestoneId = project.body.item.milestones[0].id;
+
+    const mine = await techTeamLead.post('/api/my/team/tasks').send({
+      title: 'Wire the payment webhook',
+      projectId,
+      milestoneId,
+      assigneeId: ids.techTeamLead,
+    });
+    expect(mine.status).toBe(201);
+    const taskId = mine.body.item.id;
+
+    const edited = await techTeamLead.patch(`/api/my/team/tasks/${taskId}`).send({
+      title: 'Wire and retry the payment webhook',
+      description: 'Retries need a backoff.',
+      priority: 'HIGH',
+      allocatedHours: 6,
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body.item.title).toBe('Wire and retry the payment webhook');
+    expect(edited.body.item.allocatedHours).toBe(6);
+    expect(edited.body.item.assignee.id).toBe(ids.techTeamLead);
+
+    // The deadline still needs a reason, whoever is holding the task.
+    const silent = await techTeamLead
+      .patch(`/api/my/team/tasks/${taskId}`)
+      .send({ dueDate: new Date('2026-12-01T00:00:00.000Z').toISOString() });
+    expect(silent.status).toBe(422);
+
+    const dated = await techTeamLead.patch(`/api/my/team/tasks/${taskId}`).send({
+      dueDate: new Date('2026-12-01T00:00:00.000Z').toISOString(),
+      dueDateReason: 'Pushed behind the gateway upgrade.',
+    });
+    expect(dated.status).toBe(200);
+
+    // Handing it on still follows the milestone team — the colleague is on
+    // the lead's team but has no hours on this milestone, so the task cannot
+    // simply be dropped on them.
+    const handed = await techTeamLead
+      .patch(`/api/my/team/tasks/${taskId}`)
+      .send({ assigneeId: ids.techEmployee });
+    expect(handed.status).toBe(422);
+    expect(handed.body.error.message).toMatch(/milestone team/i);
+  });
+
   it('is closed to employees, and the department task API is bounded for leads', async () => {
     const byEmployee = await techEmployee.post('/api/my/team/tasks').send({
       title: 'nope',
@@ -4040,6 +4096,49 @@ describe('day-wise timesheet', () => {
       `/api/workday/member/${ids.techEmployee}/timesheet`,
     );
     expect(peer.status).toBe(403);
+  });
+
+  it('shows what each booking was for, not just the hours', async () => {
+    const techEmployee = await login('employee', 'tech.employee@test.com');
+    await prisma.workday.deleteMany({ where: { userId: ids.techEmployee } });
+    await techEmployee.post('/api/workday/start');
+
+    // Two hours of internal work with nothing to book them against. The
+    // column total says "3.00" and no more; the description is the only
+    // record of what the afternoon went on.
+    const ended = await techEmployee.post('/api/workday/end').send({
+      allocations: [
+        { hours: 2, description: 'Sprint planning and the hiring panel.' },
+        { hours: 1, description: 'Helped support reproduce the export bug.' },
+      ],
+    });
+    expect(ended.status).toBe(200);
+
+    const res = await techEmployee.get('/api/workday/mine/timesheet');
+    const today = res.body.rows[res.body.rows.length - 1];
+    expect(today.total).toBe(3);
+    expect(today.entries).toEqual([
+      {
+        label: 'Miscellaneous',
+        hours: 2,
+        description: 'Sprint planning and the hiring panel.',
+      },
+      {
+        label: 'Miscellaneous',
+        hours: 1,
+        description: 'Helped support reproduce the export bug.',
+      },
+    ]);
+
+    // And a supervisor reading the same day sees the same words.
+    const supervisor = await techManager.get(
+      `/api/workday/member/${ids.techEmployee}/timesheet`,
+    );
+    const seen = supervisor.body.rows[supervisor.body.rows.length - 1];
+    expect(seen.entries.map((e: { description: string }) => e.description)).toEqual([
+      'Sprint planning and the hiring panel.',
+      'Helped support reproduce the export bug.',
+    ]);
   });
 
   it('rejects a comment longer than the column holds', async () => {

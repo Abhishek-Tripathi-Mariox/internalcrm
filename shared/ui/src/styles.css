@@ -3802,6 +3802,48 @@ table.table {
   color: var(--ink-1);
 }
 
+/* What each booking was for, under the day it belongs to. The grid totals
+   hours by project; these lines carry the words that went with them. */
+.ts-entries {
+  margin-bottom: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+
+.ts-entry {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ts-entry + .ts-entry {
+  border-top: 1px solid var(--border);
+}
+
+.ts-entry-hours {
+  flex: 0 0 auto;
+  min-width: 46px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.ts-entry-label {
+  flex: 0 0 auto;
+  max-width: 34%;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.ts-entry-desc {
+  color: var(--ink-2);
+}
+
 .ts-leads-head {
   font-size: 11px;
   font-weight: 700;

@@ -69,6 +69,12 @@ export function MyTasksPage() {
   const [createdByMe, setCreatedByMe] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  /**
+   * The task a lead is editing. A lead holds work of their own, and it is
+   * theirs to reshape — the title, the hours, the deadline — the same as any
+   * task they handed to somebody on their team. Null means "create new".
+   */
+  const [editing, setEditing] = useState<TaskDto | null>(null);
 
   const load = async () => {
     setError(null);
@@ -397,8 +403,12 @@ export function MyTasksPage() {
       {isLead && (
         <>
           <TeamTaskDrawer
-            open={addOpen}
-            onClose={() => setAddOpen(false)}
+            open={addOpen || !!editing}
+            task={editing}
+            onClose={() => {
+              setAddOpen(false);
+              setEditing(null);
+            }}
             onSaved={load}
             options={options}
           />
@@ -416,6 +426,17 @@ export function MyTasksPage() {
         task={detail}
         onClose={() => setDetail(null)}
         onStatusChange={updateStatus}
+        /* Offered on the lead's own work only. The other pile is what they
+           raised for other people, and once a task has moved to somebody
+           outside their team it is no longer theirs to change. */
+        onEdit={
+          isLead && detail?.assignee?.id === user?.id
+            ? (t) => {
+                setDetail(null);
+                setEditing(t);
+              }
+            : undefined
+        }
         onUpdated={(t) => {
           setTasks((prev) => prev?.map((x) => (x.id === t.id ? t : x)) ?? null);
           setDetail(t);

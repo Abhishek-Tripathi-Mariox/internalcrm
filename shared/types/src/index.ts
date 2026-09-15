@@ -904,6 +904,14 @@ export interface TimesheetRowDto {
   /** Set when the system closed the day at midnight instead of its owner. */
   autoEndReason: string | null;
   /**
+   * The bookings behind the day's totals, in the order they were entered.
+   *
+   * The columns add hours up per project; these say what each entry was for.
+   * For miscellaneous work the description is the only thing identifying it,
+   * so a total on its own answers nothing.
+   */
+  entries: Array<{ label: string; hours: number; description: string | null }>;
+  /**
    * Lead work done that day. Sales days are spent on leads rather than on
    * bookable project hours, so a grid of project columns alone would show
    * them as empty.
