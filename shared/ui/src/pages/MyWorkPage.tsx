@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { WorkdayHistoryDto, WorkdayHistoryEntryDto } from '../../../types/src/index';
 import { formatDate } from '../../../utils/src/index';
 import { api, ApiError } from '../api';
+import { atWorkSeconds, targetPct } from '../workdayTime';
 import { DayTimeline } from '../components/DayTimeline';
 import { Drawer } from '../components/Drawer';
 import { PageHeader } from '../components/PageHeader';
@@ -193,10 +194,9 @@ export function MyWorkPage() {
                 </thead>
                 <tbody>
                   {data.items.map((d) => {
-                    const pct = Math.min(
-                      100,
-                      Math.round((d.workedSeconds / 3600 / d.targetHours) * 100),
-                    );
+                    // Against the whole day, break included — the same
+                    // measure the work card uses, so the two agree.
+                    const pct = targetPct(atWorkSeconds(d), d.targetHours);
                     const booked = d.logs.reduce((s, l) => s + l.hours, 0);
                     return (
                       <tr
@@ -311,6 +311,17 @@ export function MyWorkPage() {
                   </>
                 )}
               </dd>
+              {/* The figure the target is actually read against. Worked
+                  time alone would make a full day with a lunch break look
+                  short of a target that counts that break. */}
+              <dt>At work</dt>
+              <dd style={{ fontWeight: 600 }}>
+                {fmtHours(atWorkSeconds(detail))}
+                <span className="muted" style={{ fontWeight: 400 }}>
+                  {' '}
+                  · {targetPct(atWorkSeconds(detail), detail.targetHours)}% of target
+                </span>
+              </dd>
               <dt>Daily target</dt>
               <dd>{detail.targetHours}h</dd>
             </dl>
@@ -386,7 +397,7 @@ export function MyWorkPage() {
                 <div key={l.id} className="list-row" style={{ alignItems: 'flex-start' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="cell-main">
-                      {l.taskTitle ?? l.projectName ?? 'Miscellaneous work'}
+                      {l.taskTitle ?? l.projectName ?? 'Internal work'}
                     </div>
                     {l.description && <div className="cell-sub">{l.description}</div>}
                     {l.taskTitle && l.projectName && <Tag>{l.projectName}</Tag>}

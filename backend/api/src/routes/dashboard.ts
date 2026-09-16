@@ -14,6 +14,7 @@ import type {
 } from '../../../../shared/types/src/index';
 import { asyncHandler, forbidden } from '../lib/errors';
 import { prisma } from '../lib/prisma';
+import { BREAK_ALLOWANCE_HOURS } from '../lib/workdayPolicy';
 import { taskInclude, toTaskDto } from '../lib/taskDto';
 import { authenticate } from '../middleware/auth';
 import { getLeadOptions } from './leads';
@@ -276,10 +277,11 @@ async function attentionCounts(scope: Scope): Promise<AttentionCountsDto> {
 /**
  * Delivery this month against last, plus how full the days were.
  *
- * Utilisation divides booked hours by the target of the workdays that exist,
- * so it says "on the days people worked, was the target filled". Dividing by
- * headcount × calendar days instead would need a working-day calendar the app
- * does not have, and would read as a much lower, misleading number.
+ * Utilisation divides booked hours by the work in the workdays that exist —
+ * each day's target less its break, since nobody books a break — so it says
+ * "on the days people worked, was the target filled". Dividing by headcount ×
+ * calendar days instead would need a working-day calendar the app does not
+ * have, and would read as a much lower, misleading number.
  */
 async function deliveryStats(scope: Scope): Promise<DeliveryStatsDto> {
   const thisMonth = dayKey(monthStart(0));
@@ -315,6 +317,9 @@ async function deliveryStats(scope: Scope): Promise<DeliveryStatsDto> {
     prisma.workday.aggregate({
       where: { AND: [byPerson, { date: { gte: thisMonth, lte: today } }] },
       _sum: { targetHours: true },
+      // The day count comes back too: a day's target includes its break, and
+      // the break is not capacity to be used up.
+      _count: true,
     }),
     // Live scope only: a completed project's change requests are history.
     prisma.changeRequest.aggregate({
@@ -324,7 +329,12 @@ async function deliveryStats(scope: Scope): Promise<DeliveryStatsDto> {
   ]);
 
   const booked = current._sum.hours ?? 0;
-  const target = targets._sum.targetHours ?? 0;
+  // Utilisation is booked work against the work in those days — the break is
+  // taken back out, or a fully booked month would read as 89% used.
+  const target = Math.max(
+    0,
+    (targets._sum.targetHours ?? 0) - targets._count * BREAK_ALLOWANCE_HOURS,
+  );
   return {
     hoursThisMonth: Math.round(booked * 100) / 100,
     hoursPrevMonth: Math.round((previous._sum.hours ?? 0) * 100) / 100,

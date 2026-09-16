@@ -1,6 +1,7 @@
 // Development seed data. Idempotent: wipes and recreates everything.
 // All accounts share SEED_PASSWORD (default "Password123!") — dev only.
 import { PrismaClient } from '@prisma/client';
+import { DEFAULT_TARGET_HOURS } from '../src/lib/workdayPolicy';
 import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
@@ -425,7 +426,7 @@ async function main() {
         startedAt: started,
         endedAt: new Date(started.getTime() + hours * 3600 * 1000),
         workedSeconds: Math.round(hours * 3600),
-        targetHours: 8,
+        targetHours: DEFAULT_TARGET_HOURS,
       },
     });
     for (const e of entries) {

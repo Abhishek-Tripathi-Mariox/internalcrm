@@ -14,6 +14,14 @@ import {
   searchFilter,
 } from "../lib/pagination";
 import { prisma } from "../lib/prisma";
+// The target a fresh workday starts on lives on the server, not in the
+// browser: the dashboard used to print "Daily target 8h" from a client-side
+// guess before any workday existed, which is a number the server never said.
+import {
+  BREAK_ALLOWANCE_HOURS,
+  DEFAULT_TARGET_HOURS,
+  MAX_REPORTED_HOURS,
+} from "../lib/workdayPolicy";
 import { authenticate, teamScopeIds, type AuthUser } from "../middleware/auth";
 
 // Workday timer: one record per user per calendar date. The SERVER is the
@@ -34,21 +42,6 @@ async function visibleUserFilter(actor: AuthUser) {
     return { id: { in: await teamScopeIds(actor) } };
   return {};
 }
-
-/**
- * A day cannot hold more than this. The tracked timer is deliberately NOT a
- * cap: forgetting to start it in the morning must not make the day's work
- * unreportable. Where the two disagree, both numbers are kept and shown side
- * by side — worked vs booked — so a supervisor can ask about the gap.
- */
-const MAX_REPORTED_HOURS_PER_DAY = 24;
-
-/**
- * The target a fresh workday starts on. Lives here, not in the browser: the
- * dashboard used to print "Daily target 8h" from a client-side guess before
- * any workday existed, which is a number the server never said.
- */
-const DEFAULT_TARGET_HOURS = 8;
 
 /** The server-local calendar day a moment falls on. */
 function todayKeyOf(d: Date): string {
@@ -151,6 +144,12 @@ workdayRouter.get(
     res.json({
       item: w ? toDto(w) : null,
       defaultTargetHours: DEFAULT_TARGET_HOURS,
+      // How much of that target is break, so the card can say so rather than
+      // leave people wondering why the day got an hour longer.
+      breakAllowanceHours: BREAK_ALLOWANCE_HOURS,
+      // The ceiling on the end-of-day report, so the form can hold the line
+      // before somebody types a day they cannot file.
+      maxReportedHours: MAX_REPORTED_HOURS,
       serverTime: new Date().toISOString(),
       today: todayKey(),
     });
@@ -601,6 +600,15 @@ workdayRouter.get(
 );
 
 const MISC_COLUMN = "MISC";
+/**
+ * What hours with no project behind them are called.
+ *
+ * One name, because it is the same thing on every screen: the end-of-day form
+ * calls the box "Internal work", so the column it lands in cannot call it
+ * something else — a reader should not have to work out that two words mean
+ * one column.
+ */
+const MISC_LABEL = "Internal work";
 
 /** A grid is one row per day; an open-ended range would build millions. */
 const MAX_DAYS = 400;
@@ -830,7 +838,7 @@ async function buildTimesheet(
   >();
   for (const log of logs) {
     const id = log.projectId ?? MISC_COLUMN;
-    const name = log.project?.name ?? "Miscellaneous";
+    const name = log.project?.name ?? MISC_LABEL;
     const col = columnTotals.get(id) ?? { name, hours: 0 };
     col.hours += log.hours;
     columnTotals.set(id, col);
@@ -844,7 +852,7 @@ async function buildTimesheet(
     // else is miscellaneous and has only its description to go on.
     const dayEntries = entriesByDate.get(log.date) ?? [];
     dayEntries.push({
-      label: log.task?.title ?? log.project?.name ?? 'Miscellaneous',
+      label: log.task?.title ?? log.project?.name ?? MISC_LABEL,
       hours: log.hours,
       description: log.description,
     });
@@ -852,7 +860,7 @@ async function buildTimesheet(
   }
   const columns = [...columnTotals.entries()]
     .map(([id, c]) => ({ id, name: c.name, hours: c.hours }))
-    // Miscellaneous always sits last, however big it grew.
+    // Internal work always sits last, however big it grew.
     .sort((a, b) =>
       a.id === MISC_COLUMN ? 1 : b.id === MISC_COLUMN ? -1 : b.hours - a.hours,
     );
@@ -994,6 +1002,8 @@ const endSchema = z.object({
       z.object({
         taskId: z.string().min(1).optional(),
         projectId: z.string().min(1).optional(),
+        // A structural bound only — the rule that matters is the day's
+        // total, checked below where it can say so plainly.
         hours: z.number().min(0.25).max(24),
         description: z.string().trim().max(500).optional(),
       }),
@@ -1019,9 +1029,9 @@ workdayRouter.post(
 
     if (allocations.length > 0) {
       const totalReported = allocations.reduce((s, a) => s + a.hours, 0);
-      if (totalReported > MAX_REPORTED_HOURS_PER_DAY) {
+      if (totalReported > MAX_REPORTED_HOURS) {
         throw validationError(
-          `Reported ${totalReported.toFixed(2)}h — a single day cannot hold more than ${MAX_REPORTED_HOURS_PER_DAY}h.`,
+          `Reported ${totalReported.toFixed(2)}h — a day's report cannot add up to more than ${MAX_REPORTED_HOURS}h.`,
         );
       }
 

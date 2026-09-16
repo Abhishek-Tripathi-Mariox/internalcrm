@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../src/app';
 import { config } from '../src/config';
+import { MAX_REPORTED_HOURS, WORK_HOURS } from '../src/lib/workdayPolicy';
 import { prisma } from '../src/lib/prisma';
 import { AUTO_END_REASON, closeStaleWorkdays, dayKey } from '../src/services/dayRollover';
 
@@ -1687,15 +1688,34 @@ describe('end-of-day reporting limits', () => {
     expect(today.logs.reduce((s: number, l: { hours: number }) => s + l.hours, 0)).toBe(8);
   });
 
-  it('still refuses an impossible day', async () => {
+  it('holds the day to the hours it has, row by row and in total', async () => {
     await prisma.workday.deleteMany({ where: { userId: ids.salesManager } });
     await salesManager.post('/api/workday/start');
-    const res = await salesManager.post('/api/workday/end').send({
-      // Each row is under the per-row cap; the day as a whole is not.
-      allocations: [{ hours: 13 }, { hours: 13 }],
+
+    // Each row is small; the day as a whole is not. The rule is the total,
+    // so a report cannot be slipped past it by splitting it up.
+    const split = await salesManager.post('/api/workday/end').send({
+      allocations: [{ hours: 5 }, { hours: 4 }],
     });
-    expect(res.status).toBe(422);
-    expect(res.body.error.message).toContain('24h');
+    expect(split.status).toBe(422);
+    expect(split.body.error.message).toContain(`${MAX_REPORTED_HOURS}h`);
+
+    // Nor in one row.
+    const single = await salesManager.post('/api/workday/end').send({
+      allocations: [{ hours: 13 }],
+    });
+    expect(single.status).toBe(422);
+
+    // The refusal left the day open — nothing half-ended.
+    const still = await salesManager.get('/api/workday/today');
+    expect(still.body.item.status).not.toBe('ENDED');
+
+    // A full day right on the line goes through.
+    const ok = await salesManager.post('/api/workday/end').send({
+      allocations: [{ hours: MAX_REPORTED_HOURS }],
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.body.item.status).toBe('ENDED');
   });
 });
 
@@ -3013,6 +3033,108 @@ describe('no client-invented values', () => {
     expect(after.body.item.targetHours).toBe(before.body.defaultTargetHours);
     expect(after.body.defaultTargetHours).toBe(before.body.defaultTargetHours);
   });
+
+  it('measures utilisation on the work in a day, not on its break', async () => {
+    // A throwaway person: the real accounts' hours feed the delivery figures
+    // other tests read, and this one needs a month it owns outright.
+    const temp = await prisma.user.create({
+      data: {
+        name: 'Utilisation Probe',
+        email: 'utilisation.probe@test.com',
+        passwordHash: await bcrypt.hash(PASSWORD, 10),
+        role: 'EMPLOYEE',
+        departmentId: ids.technology,
+      },
+    });
+    const probe = await login('employee', 'utilisation.probe@test.com');
+
+    const date = dayKey(new Date());
+    const startedAt = new Date(Date.now() - 9 * 3600_000);
+    const workday = await prisma.workday.create({
+      data: {
+        userId: temp.id,
+        date,
+        status: 'ENDED',
+        startedAt,
+        endedAt: new Date(),
+        workedSeconds: WORK_HOURS * 3600,
+        targetHours: 9,
+      },
+    });
+    // A full day's work booked: eight hours on a nine-hour day, one of which
+    // was the break. That is a day completely used, not 89% of one.
+    await prisma.timeLog.create({
+      data: {
+        workdayId: workday.id,
+        userId: temp.id,
+        date,
+        hours: WORK_HOURS,
+        description: 'A full day.',
+      },
+    });
+
+    const res = await probe.get('/api/dashboard');
+    expect(res.status).toBe(200);
+    expect(res.body.delivery.utilisationPct).toBe(100);
+
+    await prisma.user.delete({ where: { id: temp.id } });
+  });
+
+  it('adds up from start to end, break included, across a whole day', async () => {
+    await prisma.workday.deleteMany({ where: { userId: ids.techEmployee } });
+    const employee = await login('employee', 'tech.employee@test.com');
+
+    expect((await employee.post('/api/workday/start')).status).toBe(201);
+    expect((await employee.post('/api/workday/pause')).status).toBe(200);
+    const resumed = await employee.post('/api/workday/resume');
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.item.pauses).toHaveLength(1);
+    expect(resumed.body.item.pauses[0].endedAt).not.toBeNull();
+
+    const ended = await employee.post('/api/workday/end').send({
+      allocations: [{ hours: 2, description: 'Paired on the importer.' }],
+    });
+    expect(ended.status).toBe(200);
+    const day = ended.body.item;
+    expect(day.status).toBe('ENDED');
+    expect(day.endedAt).not.toBeNull();
+    expect(day.pauses.every((p: { endedAt: string | null }) => p.endedAt)).toBe(true);
+
+    // The invariant every "at work" figure rests on. Progress against a
+    // target that counts the break is read off the span from start to end,
+    // so if the span, the timer and the breaks ever came apart, the bar
+    // would be measuring something nobody recorded.
+    const span =
+      (new Date(day.endedAt).getTime() - new Date(day.startedAt).getTime()) / 1000;
+    const breaks = day.pauses.reduce((s: number, p: { seconds: number }) => s + p.seconds, 0);
+    expect(span).toBeGreaterThanOrEqual(day.workedSeconds + breaks);
+    // Whole seconds are floored on both sides, and the report is written
+    // before the day is stamped ended — a little slack, not minutes of it.
+    expect(span - (day.workedSeconds + breaks)).toBeLessThan(5);
+  });
+
+  it('makes the day nine hours, the break counted inside it', async () => {
+    await prisma.workday.deleteMany({ where: { userId: ids.techEmployee } });
+    const employee = await login('employee', 'tech.employee@test.com');
+
+    const res = await employee.get('/api/workday/today');
+    expect(res.status).toBe(200);
+    expect(res.body.defaultTargetHours).toBe(9);
+    // The card needs both halves to explain the figure: nine at work, of
+    // which one is the break, leaving the eight that get booked.
+    expect(res.body.breakAllowanceHours).toBe(1);
+    expect(res.body.defaultTargetHours - res.body.breakAllowanceHours).toBe(WORK_HOURS);
+
+    const started = await employee.post('/api/workday/start');
+    expect(started.body.item.targetHours).toBe(9);
+
+    // The timer itself is untouched: it still stops for a break, so the
+    // hours somebody books are unaffected by the longer day.
+    const paused = await employee.post('/api/workday/pause');
+    expect(paused.status).toBe(200);
+    expect(paused.body.item.status).toBe('PAUSED');
+    expect(paused.body.item.targetHours).toBe(9);
+  });
 });
 
 describe('CEO dashboard analytics', () => {
@@ -3957,7 +4079,7 @@ describe('day-wise timesheet', () => {
       [
         ['Sheet Alpha', 5],
         ['Sheet Beta', 2],
-        ['Miscellaneous', 3],
+        ['Internal work', 3],
       ],
     );
 
@@ -4146,12 +4268,12 @@ describe('day-wise timesheet', () => {
     expect(today.total).toBe(3);
     expect(today.entries).toEqual([
       {
-        label: 'Miscellaneous',
+        label: 'Internal work',
         hours: 2,
         description: 'Sprint planning and the hiring panel.',
       },
       {
-        label: 'Miscellaneous',
+        label: 'Internal work',
         hours: 1,
         description: 'Helped support reproduce the export bug.',
       },

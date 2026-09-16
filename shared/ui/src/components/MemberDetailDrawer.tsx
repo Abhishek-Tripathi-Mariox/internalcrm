@@ -8,6 +8,7 @@ import {
   taskStatusLabel,
 } from '../../../utils/src/index';
 import { ApiError, api } from '../api';
+import { atWorkSeconds, breakSeconds } from '../workdayTime';
 import { Icon } from '../icons';
 import { Avatar } from './Avatar';
 import { DayTimeline } from './DayTimeline';
@@ -197,12 +198,12 @@ export function MemberDetailDrawer({
           {today && (
             <>
               <p className="cell-sub" style={{ marginTop: -6, marginBottom: 8 }}>
-                Started {formatRelativeDateTime(today.startedAt)} · target{' '}
-                {today.targetHours}h
+                Started {formatRelativeDateTime(today.startedAt)} · at work{' '}
+                {fmtHM(atWorkSeconds(today))} of {today.targetHours}h
                 {today.pauses.length > 0 &&
                   ` · ${today.pauses.length} break${
                     today.pauses.length === 1 ? '' : 's'
-                  }, ${fmtHM(today.pauses.reduce((s, p) => s + p.seconds, 0))}`}
+                  }, ${fmtHM(breakSeconds(today.pauses))}`}
               </p>
               {/* The same picture they see of their own day — where the gaps
                   fell, not just how long they added up to. */}

@@ -11,14 +11,19 @@ import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { isSalesDepartment } from "../../../utils/src/index";
 import { serverNow, serverToday, syncServerClock } from "../serverClock";
+import { atWorkSeconds, breakSeconds, targetPct } from "../workdayTime";
 import { DayTimeline } from "./DayTimeline";
 import { Drawer } from "./Drawer";
 import { Icon } from "../icons";
 import { LeadActivityLine } from "./LeadActivityLine";
 import { useToast } from "./Toast";
 
-/** A single day cannot hold more than this (mirrors the server). */
-const MAX_REPORTED_HOURS = 24;
+/**
+ * The cap on a day's report until the server says otherwise. The real number
+ * arrives with the day's other figures; this only covers the moment before
+ * that call lands.
+ */
+const MAX_REPORTED_HOURS_FALLBACK = 8;
 
 function fmtClock(totalSeconds: number): string {
   const s = Math.max(0, totalSeconds);
@@ -86,6 +91,10 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
   );
   // Comes from the server so the card never prints a target nobody set.
   const [defaultTarget, setDefaultTarget] = useState<number | null>(null);
+  /** How much of the target is break. Server-owned, like the target itself. */
+  const [breakAllowance, setBreakAllowance] = useState<number | null>(null);
+  /** The most this day's report may add up to — the server owns this rule. */
+  const [maxReported, setMaxReported] = useState(MAX_REPORTED_HOURS_FALLBACK);
   const [busy, setBusy] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
@@ -119,6 +128,8 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
       .get<{
         item: WorkdayDto | null;
         defaultTargetHours: number;
+        breakAllowanceHours: number;
+        maxReportedHours: number;
         serverTime: string;
         today: string;
       }>("/workday/today")
@@ -127,13 +138,16 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
         syncServerClock(r.serverTime, r.today);
         setWorkday(r.item);
         setDefaultTarget(r.defaultTargetHours);
+        setBreakAllowance(r.breakAllowanceHours);
+        setMaxReported(r.maxReportedHours);
       })
       .catch(() => setWorkday(null));
   }, []);
 
-  // 1s tick only while the timer is actually running.
+  // 1s tick while the day is open. A break counts toward the day's target,
+  // so the "at work" figure keeps moving even with the timer stopped.
   useEffect(() => {
-    if (workday?.status !== "WORKING") return;
+    if (workday?.status !== "WORKING" && workday?.status !== "PAUSED") return;
     const id = window.setInterval(() => setTick((t) => t + 1), 1000);
     return () => window.clearInterval(id);
   }, [workday?.status]);
@@ -217,7 +231,14 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
   const breaks = workday?.pauses ?? [];
   const workedHours = worked / 3600;
   const target = workday?.targetHours ?? defaultTarget;
-  const pct = target ? Math.min(100, Math.round((workedHours / target) * 100)) : 0;
+  // The target is the whole day, break included, so the bar is read from the
+  // wall clock. Booking is still measured against `worked` — a break is time
+  // at work, not time anybody books.
+  const atWork = workday ? atWorkSeconds(workday, serverNow()) : 0;
+  const onBreak = breakSeconds(breaks, serverNow());
+  /** The break still running, if any — the one with no end on it yet. */
+  const openBreak = breaks.find((p) => !p.endedAt) ?? null;
+  const pct = target ? targetPct(atWork, target) : 0;
 
   const hasLeadWork = !!todayLeads && todayLeads.items.length > 0;
 
@@ -238,7 +259,7 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
   // Only an impossible day blocks the report. Booking more than the timer
   // tracked is normal — people forget to start it — so that is a note, not a
   // wall, and both numbers stay visible to the reporter and their manager.
-  const overDayLimit = totalReported > MAX_REPORTED_HOURS;
+  const overDayLimit = totalReported > maxReported;
   const aboveTracked = totalReported > workedHours + 0.5;
 
   const submitEnd = async (e: FormEvent) => {
@@ -335,7 +356,10 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
             </div>
             <div style={{ minWidth: 0 }}>
               <div className="row" style={{ gap: 10, flexWrap: "nowrap" }}>
-                <span className="work-clock">{fmtClock(worked)}</span>
+                {/* The day, not the timer. A break is time at work — the
+                    clock carries on through one, and the chip beside it says
+                    the work timer is the thing that stopped. */}
+                <span className="work-clock">{fmtClock(atWork)}</span>
                 {status && (
                   <span
                     className={`status-chip ${
@@ -356,7 +380,11 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
               </div>
               <div className="work-sub">
                 {workday
-                  ? `Started at ${fmtTime(workday.startedAt)}${workday.endedAt ? ` · ended at ${fmtTime(workday.endedAt)}` : ""}`
+                  ? `Started at ${fmtTime(workday.startedAt)}${workday.endedAt ? ` · ended at ${fmtTime(workday.endedAt)}` : ""}${
+                      // Which break is running, and since when — the one
+                      // question a frozen work timer raises.
+                      openBreak ? ` · on break since ${fmtTime(openBreak.startedAt)}` : ""
+                    }`
                   : "Your workday has not started yet"}
               </div>
             </div>
@@ -431,24 +459,32 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
           <div className="work-kpi">
             <div className="wk-label">Daily target</div>
             <div className="wk-value">{target === null ? '—' : `${target}h`}</div>
+            {/* Said outright, because the number changed: the day is longer
+                than the hours anybody books against it. */}
+            {target !== null && breakAllowance ? (
+              <div className="wk-note">incl. {breakAllowance}h break</div>
+            ) : null}
           </div>
           <div className="work-kpi">
-            <div className="wk-label">Worked</div>
-            <div className="row" style={{ gap: 10, flexWrap: "nowrap" }}>
-              <span className="wk-value blue">{fmtHM(worked)}</span>
-              <div className="progress" style={{ flex: 1 }}>
-                <span style={{ width: `${pct}%` }} />
-              </div>
-              <span className="muted" style={{ fontSize: 11.5 }}>
-                {pct}%
-              </span>
+            {/* The share of the day done. The figure itself is the clock
+                above — printing it twice would say nothing new. */}
+            <div className="wk-label">Day progress</div>
+            <div className="wk-value">{pct}%</div>
+            <div className="progress" style={{ marginTop: 6 }}>
+              <span style={{ width: `${pct}%` }} />
             </div>
           </div>
           <div className="work-kpi">
             <div className="wk-label">Remaining</div>
             <div className="wk-value">
-              {target === null ? '—' : fmtHM(Math.max(0, target * 3600 - worked))}
+              {target === null ? '—' : fmtHM(Math.max(0, target * 3600 - atWork))}
             </div>
+          </div>
+          <div className="work-kpi">
+            {/* Kept beside the day's span: this is the one the end-of-day
+                report is checked against, and the two are not the same. */}
+            <div className="wk-label">Worked</div>
+            <div className="wk-value blue">{fmtHM(worked)}</div>
           </div>
           <div className="work-kpi">
             <div className="wk-label">
@@ -458,7 +494,7 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
             <div className="wk-value">
               {breaks.length === 0
                 ? '—'
-                : fmtHM(breaks.reduce((s, p) => s + p.seconds, 0))}
+                : fmtHM(onBreak)}
             </div>
           </div>
         </div>
@@ -484,7 +520,9 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
           <>
             <div style={{ marginRight: "auto", alignSelf: "center" }}>
               <div className="muted" style={{ fontSize: 12 }}>
-                Reported vs worked today
+                {/* The ceiling is named before it is hit — finding out by
+                    having the button go dead is the worse way to learn it. */}
+                Reported vs worked today · max {maxReported}h
               </div>
               <strong
                 style={overDayLimit ? { color: "var(--bad)" } : undefined}
@@ -819,8 +857,8 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
           {overDayLimit && (
             <div className="limit-msg" role="alert" style={{ marginBottom: 8 }}>
               <Icon name="warning" size={14} /> {totalReported.toFixed(2)}h
-              reported — a single day cannot hold more than {MAX_REPORTED_HOURS}
-              h.
+              reported — a day's report cannot add up to more than {maxReported}
+              h. Take the extra off a row, or leave it for your note below.
             </div>
           )}
           {hasLeadWork && totalReported === 0 && (

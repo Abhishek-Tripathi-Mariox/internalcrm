@@ -5,6 +5,7 @@
  * modified or deleted. New databases get this from the seed instead.
  */
 import { prisma } from './lib/prisma';
+import { DEFAULT_TARGET_HOURS } from './lib/workdayPolicy';
 
 const DAY = 86400000;
 const MAX_DAY_HOURS = 8;
@@ -126,7 +127,7 @@ async function main() {
         startedAt: started,
         endedAt: new Date(started.getTime() + hours * 3600 * 1000),
         workedSeconds: Math.round(hours * 3600),
-        targetHours: 8,
+        targetHours: DEFAULT_TARGET_HOURS,
       },
     });
     for (const e of entries) {

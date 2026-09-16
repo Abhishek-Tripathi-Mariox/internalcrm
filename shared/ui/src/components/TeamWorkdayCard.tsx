@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import type { TeamWorkdayResponse } from '../../../types/src/index';
 import { api } from '../api';
+import { atWorkSeconds, targetPct } from '../workdayTime';
 import { Avatar } from './Avatar';
 import { DayTimeline } from './DayTimeline';
 import { Pagination } from './Pagination';
@@ -164,9 +165,9 @@ export function TeamWorkdayCard() {
                   <tbody>
                     {half.map(({ user: u, workday: w }) => {
                       const worked = w?.workedSeconds ?? 0;
-                      const pct = w
-                        ? Math.min(100, Math.round((worked / 3600 / w.targetHours) * 100))
-                        : 0;
+                      // The target covers the whole day, break included, so
+                      // the bar tracks time at work rather than the timer.
+                      const pct = w ? targetPct(atWorkSeconds(w), w.targetHours) : 0;
                       const shown = open.has(u.id);
                       const breaks = w?.pauses ?? [];
                       return (

@@ -2787,7 +2787,9 @@ table.table {
 
 .work-kpis {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Fits what is there rather than a fixed three: the day's figures grew by
+     one and a fixed grid would have left a hole in the last row. */
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
   gap: 12px;
   margin-top: 16px;
 }
@@ -2797,6 +2799,13 @@ table.table {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 12px 14px;
+}
+
+/* A line of small print under a figure — what the figure includes. */
+.work-kpi .wk-note {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--ink-3);
 }
 
 .work-kpi .wk-label {
