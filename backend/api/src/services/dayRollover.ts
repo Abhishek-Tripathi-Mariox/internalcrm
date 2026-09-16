@@ -1,4 +1,5 @@
 import { prisma } from '../lib/prisma';
+import { DEFAULT_TARGET_HOURS } from '../lib/workdayPolicy';
 import { notifySystem } from './notify';
 
 /** What the record says when nobody ended their own day. */
@@ -108,6 +109,32 @@ export async function closeStaleWorkdays(now = new Date()): Promise<number> {
   return stale.length;
 }
 
+/**
+ * Brings today's open workdays onto the current daily target.
+ *
+ * A workday stores its target so that a finished day keeps reading against
+ * the rule it was worked under. A day still running is not finished: when the
+ * rule changes mid-day — a deploy lands at noon — the people already at work
+ * would otherwise carry the old target to the end of the day, and their card
+ * would say one thing ("incl. 1h break") while measuring another.
+ *
+ * Ended days are left exactly as they are.
+ */
+export async function alignOpenWorkdayTargets(now = new Date()): Promise<number> {
+  const { count } = await prisma.workday.updateMany({
+    where: {
+      date: dayKey(now),
+      status: { not: 'ENDED' },
+      targetHours: { not: DEFAULT_TARGET_HOURS },
+    },
+    data: { targetHours: DEFAULT_TARGET_HOURS },
+  });
+  if (count > 0) {
+    console.log(`Moved ${count} open workday(s) onto the ${DEFAULT_TARGET_HOURS}h target.`);
+  }
+  return count;
+}
+
 /** Every minute, so the sweep lands within a minute of midnight. */
 const SWEEP_MS = 60_000;
 
@@ -117,11 +144,14 @@ const SWEEP_MS = 60_000;
  */
 export function startDayRollover(): void {
   const run = () => {
-    void closeStaleWorkdays().catch((err) => {
-      // A failed sweep must not take the process with it — the next pass is
-      // a minute away.
-      console.error('Workday rollover sweep failed:', err);
-    });
+    // Yesterday's days are closed first, so only today's are realigned.
+    void closeStaleWorkdays()
+      .then(() => alignOpenWorkdayTargets())
+      .catch((err) => {
+        // A failed sweep must not take the process with it — the next pass
+        // is a minute away.
+        console.error('Workday rollover sweep failed:', err);
+      });
   };
   run();
   setInterval(run, SWEEP_MS).unref();

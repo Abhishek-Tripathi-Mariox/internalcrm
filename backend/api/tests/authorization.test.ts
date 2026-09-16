@@ -4,9 +4,18 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../src/app';
 import { config } from '../src/config';
-import { MAX_REPORTED_HOURS, WORK_HOURS } from '../src/lib/workdayPolicy';
+import {
+  DEFAULT_TARGET_HOURS,
+  MAX_REPORTED_HOURS,
+  WORK_HOURS,
+} from '../src/lib/workdayPolicy';
 import { prisma } from '../src/lib/prisma';
-import { AUTO_END_REASON, closeStaleWorkdays, dayKey } from '../src/services/dayRollover';
+import {
+  AUTO_END_REASON,
+  alignOpenWorkdayTargets,
+  closeStaleWorkdays,
+  dayKey,
+} from '../src/services/dayRollover';
 
 const PASSWORD = 'TestPass123!';
 
@@ -3078,6 +3087,56 @@ describe('no client-invented values', () => {
     expect(res.body.delivery.utilisationPct).toBe(100);
 
     await prisma.user.delete({ where: { id: temp.id } });
+  });
+
+  it('does not take a break off a day that was never given one', async () => {
+    // The day the rule changed: one person started under the old eight-hour
+    // target, another under the new nine. Only the new day includes a break.
+    // A department of its own, so the month's figures are these two days and
+    // nothing else — and two people, so both days can fall on today.
+    const dept = await prisma.department.create({ data: { name: 'Mixed Month Probe' } });
+    const person = async (email: string, role: 'MANAGER' | 'EMPLOYEE') =>
+      prisma.user.create({
+        data: {
+          name: email,
+          email,
+          passwordHash: await bcrypt.hash(PASSWORD, 10),
+          role,
+          departmentId: dept.id,
+        },
+      });
+    const manager = await person('mixed.manager@test.com', 'MANAGER');
+    const member = await person('mixed.member@test.com', 'EMPLOYEE');
+
+    const now = new Date();
+    const date = dayKey(now);
+    const day = async (userId: string, targetHours: number, booked: number) => {
+      const w = await prisma.workday.create({
+        data: {
+          userId,
+          date,
+          status: 'ENDED',
+          startedAt: now,
+          endedAt: now,
+          workedSeconds: booked * 3600,
+          targetHours,
+        },
+      });
+      await prisma.timeLog.create({
+        data: { workdayId: w.id, userId, date, hours: booked },
+      });
+    };
+    // Eight booked on each is two full days: capacity 8 + 8, not 7 + 8.
+    await day(manager.id, 8, 8);
+    await day(member.id, DEFAULT_TARGET_HOURS, WORK_HOURS);
+
+    const agent = await login('manager', 'mixed.manager@test.com');
+    const res = await agent.get('/api/dashboard');
+    expect(res.status).toBe(200);
+    expect(res.body.delivery.utilisationPct).toBe(100);
+
+    await prisma.user.deleteMany({ where: { id: { in: [manager.id, member.id] } } });
+    await prisma.department.delete({ where: { id: dept.id } });
   });
 
   it('adds up from start to end, break included, across a whole day', async () => {
@@ -6255,6 +6314,62 @@ describe('a workday nobody ended', () => {
 
     await prisma.user.delete({ where: { id: owner.id } });
     await prisma.user.delete({ where: { id: other.id } });
+  });
+});
+
+describe('a daily target that changes mid-day', () => {
+  it("moves today's running days onto it, and leaves finished ones alone", async () => {
+    // Throwaway people: the sweep touches every open day, and the real
+    // accounts' days belong to other tests.
+    const make = async (email: string) =>
+      prisma.user.create({
+        data: {
+          name: email,
+          email,
+          passwordHash: await bcrypt.hash(PASSWORD, 10),
+          role: 'EMPLOYEE',
+          departmentId: ids.technology,
+        },
+      });
+    const running = await make('target.running@test.com');
+    const onBreak = await make('target.break@test.com');
+    const finished = await make('target.finished@test.com');
+    const yesterdayOwner = await make('target.yesterday@test.com');
+
+    const now = new Date();
+    const today = dayKey(now);
+    const yesterday = dayKey(new Date(now.getTime() - 86400000));
+    const startedAt = new Date(now.getTime() - 3600_000);
+    // Every one of them started under the old eight-hour rule.
+    const old = { startedAt, workedSeconds: 1800, targetHours: 8 };
+    await prisma.workday.createMany({
+      data: [
+        { ...old, userId: running.id, date: today, status: 'WORKING', lastStartedAt: startedAt },
+        { ...old, userId: onBreak.id, date: today, status: 'PAUSED' },
+        { ...old, userId: finished.id, date: today, status: 'ENDED', endedAt: now },
+        // A past day is history even if nobody ended it — the midnight sweep
+        // closes those, it is not this one's to rewrite.
+        { ...old, userId: yesterdayOwner.id, date: yesterday, status: 'ENDED', endedAt: now },
+      ],
+    });
+
+    await alignOpenWorkdayTargets(now);
+
+    const target = async (userId: string) =>
+      (await prisma.workday.findFirstOrThrow({ where: { userId } })).targetHours;
+    // The days still being worked read against today's rule...
+    expect(await target(running.id)).toBe(DEFAULT_TARGET_HOURS);
+    expect(await target(onBreak.id)).toBe(DEFAULT_TARGET_HOURS);
+    // ...and the ones already over keep the rule they were worked under.
+    expect(await target(finished.id)).toBe(8);
+    expect(await target(yesterdayOwner.id)).toBe(8);
+
+    // Nothing left to move the second time round.
+    expect(await alignOpenWorkdayTargets(now)).toBe(0);
+
+    await prisma.user.deleteMany({
+      where: { id: { in: [running.id, onBreak.id, finished.id, yesterdayOwner.id] } },
+    });
   });
 });
 

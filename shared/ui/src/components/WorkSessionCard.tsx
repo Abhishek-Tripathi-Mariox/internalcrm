@@ -460,8 +460,10 @@ export function WorkSessionCard({ onChanged }: { onChanged?: () => void }) {
             <div className="wk-label">Daily target</div>
             <div className="wk-value">{target === null ? '—' : `${target}h`}</div>
             {/* Said outright, because the number changed: the day is longer
-                than the hours anybody books against it. */}
-            {target !== null && breakAllowance ? (
+                than the hours anybody books against it. Only where it is true
+                of this day — the allowance is today's rule, and a day stored
+                under an older target does not include it. */}
+            {target !== null && breakAllowance && target === defaultTarget ? (
               <div className="wk-note">incl. {breakAllowance}h break</div>
             ) : null}
           </div>

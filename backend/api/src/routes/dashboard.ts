@@ -14,7 +14,7 @@ import type {
 } from '../../../../shared/types/src/index';
 import { asyncHandler, forbidden } from '../lib/errors';
 import { prisma } from '../lib/prisma';
-import { BREAK_ALLOWANCE_HOURS } from '../lib/workdayPolicy';
+import { BREAK_ALLOWANCE_HOURS, DEFAULT_TARGET_HOURS } from '../lib/workdayPolicy';
 import { taskInclude, toTaskDto } from '../lib/taskDto';
 import { authenticate } from '../middleware/auth';
 import { getLeadOptions } from './leads';
@@ -305,7 +305,7 @@ async function deliveryStats(scope: Scope): Promise<DeliveryStatsDto> {
         }
       : { project: { status: { not: 'COMPLETED' } } };
 
-  const [current, previous, targets, crs] = await Promise.all([
+  const [current, previous, targets, daysWithBreak, crs] = await Promise.all([
     prisma.timeLog.aggregate({
       where: { AND: [byPerson, { date: { gte: thisMonth, lte: today } }] },
       _sum: { hours: true },
@@ -317,9 +317,18 @@ async function deliveryStats(scope: Scope): Promise<DeliveryStatsDto> {
     prisma.workday.aggregate({
       where: { AND: [byPerson, { date: { gte: thisMonth, lte: today } }] },
       _sum: { targetHours: true },
-      // The day count comes back too: a day's target includes its break, and
-      // the break is not capacity to be used up.
-      _count: true,
+    }),
+    // Days whose target has the break inside it. Only those give an hour back:
+    // a day stored under the old eight-hour target never counted a break, so
+    // taking one off it would shrink the month and inflate the percentage.
+    prisma.workday.count({
+      where: {
+        AND: [
+          byPerson,
+          { date: { gte: thisMonth, lte: today } },
+          { targetHours: DEFAULT_TARGET_HOURS },
+        ],
+      },
     }),
     // Live scope only: a completed project's change requests are history.
     prisma.changeRequest.aggregate({
@@ -333,7 +342,7 @@ async function deliveryStats(scope: Scope): Promise<DeliveryStatsDto> {
   // taken back out, or a fully booked month would read as 89% used.
   const target = Math.max(
     0,
-    (targets._sum.targetHours ?? 0) - targets._count * BREAK_ALLOWANCE_HOURS,
+    (targets._sum.targetHours ?? 0) - daysWithBreak * BREAK_ALLOWANCE_HOURS,
   );
   return {
     hoursThisMonth: Math.round(booked * 100) / 100,
